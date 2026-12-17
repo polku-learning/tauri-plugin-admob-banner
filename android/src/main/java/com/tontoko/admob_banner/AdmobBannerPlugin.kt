@@ -1,6 +1,7 @@
 package com.tontoko.admob_banner
 
 import android.app.Activity
+import android.content.Context
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
@@ -21,6 +22,8 @@ import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 @InvokeArg
@@ -34,11 +37,20 @@ class AdmobBannerPlugin internal constructor(
     private val consentInformationProvider: (Activity) -> ConsentInformation,
     private val consentFormLoader: (Activity, ConsentForm.OnConsentFormDismissedListener) -> Unit,
     private val privacyOptionsFormShower: (Activity, ConsentForm.OnConsentFormDismissedListener) -> Unit,
-    private val mobileAdsInitializer: (Activity) -> Unit,
+    private val mobileAdsInitializer: (Context) -> Unit,
     private val adViewFactory: (Activity) -> AdView,
+    private val backgroundExecutor: ExecutorService? = null,
+    private val backgroundRunner: (() -> Unit) -> Unit = { task ->
+        backgroundExecutor?.execute(task) ?: task()
+    },
 ) : Plugin(activity) {
 
     constructor(activity: Activity) : this(
+        activity = activity,
+        executor = Executors.newSingleThreadExecutor(),
+    )
+
+    private constructor(activity: Activity, executor: ExecutorService) : this(
         activity = activity,
         consentInformationProvider = { UserMessagingPlatform.getConsentInformation(it) },
         consentFormLoader = { act, listener ->
@@ -47,19 +59,24 @@ class AdmobBannerPlugin internal constructor(
         privacyOptionsFormShower = { act, listener ->
             UserMessagingPlatform.showPrivacyOptionsForm(act, listener)
         },
-        mobileAdsInitializer = { act ->
-            MobileAds.initialize(act) { _ -> }
+        mobileAdsInitializer = { ctx ->
+            MobileAds.initialize(ctx) { _ -> }
         },
         adViewFactory = { act -> AdView(act) },
+        backgroundExecutor = executor,
+        backgroundRunner = { task -> executor.execute(task) },
     )
 
     private var adView: AdView? = null
     private var consentInformation: ConsentInformation? = null
     private val isMobileAdsInitialized = AtomicBoolean(false)
 
-    private fun initializeMobileAdsIfConsented(consentInfo: ConsentInformation?) {
+    internal fun initializeMobileAdsIfConsented(consentInfo: ConsentInformation?) {
         if (consentInfo?.canRequestAds() == true && isMobileAdsInitialized.compareAndSet(false, true)) {
-            mobileAdsInitializer(activity)
+            val appContext = activity.applicationContext ?: activity
+            backgroundRunner {
+                mobileAdsInitializer(appContext)
+            }
         }
     }
 
@@ -143,6 +160,13 @@ class AdmobBannerPlugin internal constructor(
                 onReject = { message -> invoke.reject(message) },
             )
         }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onDestroy() {
+        super.onDestroy()
+        hideBanner()
+        backgroundExecutor?.shutdown()
     }
 
     @Synchronized
