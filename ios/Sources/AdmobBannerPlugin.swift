@@ -154,10 +154,19 @@ class AdmobBannerPlugin: Plugin {
         invoke.resolve()
         return
       }
-      ConsentForm.presentPrivacyOptionsForm(from: viewController) { [weak self] _ in
+      ConsentForm.presentPrivacyOptionsForm(from: viewController) { [weak self] formError in
         DispatchQueue.main.async {
-          self?.startMobileAdsIfConsented()
-          invoke.resolve()
+          if !ConsentInformation.shared.canRequestAds {
+            self?.hideBanner()
+          } else {
+            self?.startMobileAdsIfConsented()
+          }
+          if let formError {
+            let nsError = formError as NSError
+            invoke.reject("Privacy options form error (\(nsError.code)): \(formError.localizedDescription)")
+          } else {
+            invoke.resolve()
+          }
         }
       }
     }

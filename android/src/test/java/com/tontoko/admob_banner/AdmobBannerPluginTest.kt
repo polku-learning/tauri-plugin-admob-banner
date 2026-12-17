@@ -8,6 +8,7 @@ import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdView
 import com.google.android.ump.ConsentForm
 import com.google.android.ump.ConsentInformation
+import com.google.android.ump.ConsentInformation.PrivacyOptionsRequirementStatus
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
 import org.json.JSONObject
@@ -39,6 +40,7 @@ class AdmobBannerPluginTest {
     private class FakeConsentInformation(
         var canRequest: Boolean = false,
         var formAvailable: Boolean = false,
+        var privacyStatus: PrivacyOptionsRequirementStatus = PrivacyOptionsRequirementStatus.NOT_REQUIRED,
     ) : ConsentInformation {
         var onSuccess: ConsentInformation.OnConsentInfoUpdateSuccessListener? = null
         var onFailure: ConsentInformation.OnConsentInfoUpdateFailureListener? = null
@@ -47,8 +49,8 @@ class AdmobBannerPluginTest {
             if (canRequest) ConsentInformation.ConsentStatus.OBTAINED
             else ConsentInformation.ConsentStatus.REQUIRED
 
-        override fun getPrivacyOptionsRequirementStatus(): ConsentInformation.PrivacyOptionsRequirementStatus =
-            ConsentInformation.PrivacyOptionsRequirementStatus.NOT_REQUIRED
+        override fun getPrivacyOptionsRequirementStatus(): PrivacyOptionsRequirementStatus =
+            privacyStatus
 
         override fun isConsentFormAvailable(): Boolean = formAvailable
 
@@ -67,6 +69,7 @@ class AdmobBannerPluginTest {
         override fun reset() {
             canRequest = false
             formAvailable = false
+            privacyStatus = PrivacyOptionsRequirementStatus.UNKNOWN
         }
     }
 
@@ -203,7 +206,6 @@ class AdmobBannerPluginTest {
         assertEquals(1, mobileAdsInitCount.get())
         assertTrue(JSONObject(recorder.resolvedData!!).getBoolean("can_request_ads"))
 
-        // Subsequent initialize does not re-initialize MobileAds
         val secondRecorder = InvokeRecorder()
         plugin.initialize(secondRecorder.create("initialize"))
         consentInfo.onSuccess!!.onConsentInfoUpdateSuccess()
@@ -256,14 +258,12 @@ class AdmobBannerPluginTest {
         consentInfo.onSuccess!!.onConsentInfoUpdateSuccess()
         assertEquals(0, mobileAdsInitCount.get())
 
-        // User dismisses privacy options while still denying consent
         val firstPrivacyRecorder = InvokeRecorder()
         plugin.show_privacy_options(firstPrivacyRecorder.create("show_privacy_options"))
         pendingPrivacyOptionsDismiss!!.onConsentFormDismissed(null)
         assertEquals(0, mobileAdsInitCount.get())
         assertNotNull(firstPrivacyRecorder.resolvedData)
 
-        // User later grants consent via privacy options
         val secondPrivacyRecorder = InvokeRecorder()
         plugin.show_privacy_options(secondPrivacyRecorder.create("show_privacy_options"))
         consentInfo.canRequest = true
@@ -271,7 +271,6 @@ class AdmobBannerPluginTest {
         assertEquals(1, mobileAdsInitCount.get())
         assertNotNull(secondPrivacyRecorder.resolvedData)
 
-        // Repeated privacy options does not re-initialize MobileAds
         plugin.show_privacy_options(InvokeRecorder().create("show_privacy_options"))
         pendingPrivacyOptionsDismiss!!.onConsentFormDismissed(null)
         assertEquals(1, mobileAdsInitCount.get())
@@ -308,7 +307,6 @@ class AdmobBannerPluginTest {
         consentInfo.onSuccess!!.onConsentInfoUpdateSuccess()
         assertEquals(0, mobileAdsInitCount.get())
 
-        // Consent transitions to true before show_banner is invoked
         consentInfo.canRequest = true
 
         val recorder = InvokeRecorder()
@@ -320,5 +318,64 @@ class AdmobBannerPluginTest {
         assertEquals(1, adViewCreateCount.get())
         verify(adView).adUnitId = "ca-app-pub-test/3"
         verify(adView).loadAd(any(AdRequest::class.java))
+    }
+
+    @Test
+    fun privacyOptionsRequired_reflectsUmpRequirementStates() {
+        val info = FakeConsentInformation(privacyStatus = PrivacyOptionsRequirementStatus.REQUIRED)
+        val plugin = createPlugin(info)
+
+        // Before initialize: uninitialized returns false
+        val beforeInit = InvokeRecorder()
+        plugin.privacy_options_required(beforeInit.create("privacy_options_required"))
+        assertFalse(JSONObject(beforeInit.resolvedData!!).getBoolean("value"))
+
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+
+        val reqRecorder = InvokeRecorder()
+        plugin.privacy_options_required(reqRecorder.create("privacy_options_required"))
+        assertTrue(JSONObject(reqRecorder.resolvedData!!).getBoolean("value"))
+
+        info.privacyStatus = PrivacyOptionsRequirementStatus.NOT_REQUIRED
+        val notReqRecorder = InvokeRecorder()
+        plugin.privacy_options_required(notReqRecorder.create("privacy_options_required"))
+        assertFalse(JSONObject(notReqRecorder.resolvedData!!).getBoolean("value"))
+
+        info.privacyStatus = PrivacyOptionsRequirementStatus.UNKNOWN
+        val unknownRecorder = InvokeRecorder()
+        plugin.privacy_options_required(unknownRecorder.create("privacy_options_required"))
+        assertFalse(JSONObject(unknownRecorder.resolvedData!!).getBoolean("value"))
+    }
+
+    @Test
+    fun showPrivacyOptions_hidesBannerOnConsentRevocationAndRejectsOnFormError() {
+        val info = FakeConsentInformation(canRequest = true, formAvailable = false)
+        val plugin = createPlugin(info)
+
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"ca-app-pub-test/4"}"""))
+        assertEquals(1, adViewCreateCount.get())
+
+        // Revoke consent in privacy options form -> destroys active banner
+        info.canRequest = false
+        val revokeRecorder = InvokeRecorder()
+        plugin.show_privacy_options(revokeRecorder.create("show_privacy_options"))
+        pendingPrivacyOptionsDismiss!!.onConsentFormDismissed(null)
+        assertNotNull(revokeRecorder.resolvedData)
+        assertNull(revokeRecorder.rejectedData)
+        verify(adView).destroy()
+
+        // FormError -> rejects invoke with code and message
+        val errRecorder = InvokeRecorder()
+        plugin.show_privacy_options(errRecorder.create("show_privacy_options"))
+        pendingPrivacyOptionsDismiss!!.onConsentFormDismissed(FormError(3, "Form unavailable"))
+        assertNull(errRecorder.resolvedData)
+        assertNotNull(errRecorder.rejectedData)
+        assertEquals(
+            "Privacy options form error (3): Form unavailable",
+            JSONObject(errRecorder.rejectedData!!).getString("message"),
+        )
     }
 }
