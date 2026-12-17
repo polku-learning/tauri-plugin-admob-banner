@@ -13,7 +13,6 @@ use crate::{sanitize_banner_height, BANNER_HEIGHT_EVENT};
 const PLUGIN_IDENTIFIER: &str = "com.tontoko.admob_banner";
 
 const NATIVE_BANNER_HEIGHT_EVENT: &str = "banner_height_changed";
-
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_admob_banner);
 
@@ -31,7 +30,6 @@ struct RegisterListenerArgs {
 struct BannerHeightResponse {
     height: f64,
 }
-
 /// Initializes the native plugin class (Kotlin on Android, Swift on iOS).
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,

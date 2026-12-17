@@ -15,8 +15,8 @@ struct ShowBannerArgs: Decodable {
 /// (Kotlin) `AdmobBannerPlugin` command for command:
 ///
 /// - `initialize` runs the UMP consent flow
-///   (`requestConsentInfoUpdate` + `loadAndPresentIfRequired`) and starts the
-///   Google Mobile Ads SDK in parallel, resolving
+///   (`requestConsentInfoUpdate` + `ConsentForm.loadAndPresentIfRequired`) and
+///   starts the Google Mobile Ads SDK in parallel, resolving
 ///   `{ can_request_ads: Bool }` once the consent step settles. Like the
 ///   Kotlin side, consent errors do not reject — the invoke resolves with
 ///   whatever `canRequestAds` reports at that point.
@@ -40,21 +40,22 @@ class AdmobBannerPlugin: Plugin {
   /// Weak on purpose: the WebView is owned by the Tauri runtime.
   private weak var webView: WKWebView?
 
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
+
   /// Called by the Tauri plugin manager when the WebView is created;
   /// captures the WebView as a fallback anchor for the banner container.
-  public override func load(webview: WKWebView) {
+  @objc public override func load(webview: WKWebView) {
     self.webView = webview
-    NotificationCenter.default.addObserver(
+    NotificationCenter.default.removeObserver(
       self,
-      selector: #selector(orientationDidChange),
       name: UIDevice.orientationDidChangeNotification,
       object: nil
     )
-  }
-
-  deinit {
-    NotificationCenter.default.removeObserver(
+    NotificationCenter.default.addObserver(
       self,
+      selector: #selector(orientationDidChange),
       name: UIDevice.orientationDidChangeNotification,
       object: nil
     )
@@ -180,7 +181,7 @@ class AdmobBannerPlugin: Plugin {
     // Anchored adaptive size for the current orientation, sized from the
     // horizontal safe area width so landscape cutouts/notches are respected.
     let width = safeAreaWidth(in: container)
-    let adSize = currentOrientationAnchoredAdaptiveBanner(width: width)
+    let adSize = largeAnchoredAdaptiveBanner(width: width)
     let height = Double(adSize.size.height)
 
     let banner = BannerView(adSize: adSize)
