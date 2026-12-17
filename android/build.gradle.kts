@@ -32,6 +32,9 @@ android {
         jvmTarget = "17"
         freeCompilerArgs += "-Xskip-metadata-version-check"
     }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -44,4 +47,13 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     // Tauri Android runtime
     implementation(project(":tauri-android"))
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.mockito:mockito-core:5.11.0")
+    testImplementation("org.json:json:20231013")
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    dependsOn("testDebugUnitTest")
 }
