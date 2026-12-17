@@ -1,10 +1,12 @@
 /target
 Cargo.lock
-*.apk
-*.aab
+
+# Android build artifacts
 android/.gradle/
 android/build/
 android/local.properties
+
+# iOS / Tauri build artifacts
 .tauri/
 ios/.build/
 ios/Package.resolved

@@ -46,7 +46,7 @@ class AdmobBannerPlugin: Plugin {
 
   /// Called by the Tauri plugin manager when the WebView is created;
   /// captures the WebView as a fallback anchor for the banner container.
-  public override func load(webview: WKWebView) {
+  @objc public override func load(webview: WKWebView) {
     self.webView = webview
     NotificationCenter.default.removeObserver(
       self,
