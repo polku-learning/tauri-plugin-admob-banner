@@ -1,7 +1,6 @@
 package com.tontoko.admob_banner
 
 import android.app.Activity
-import android.content.Context
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
@@ -17,10 +16,11 @@ import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.MobileAds
+import com.google.android.ump.ConsentForm
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 @InvokeArg
@@ -29,12 +29,39 @@ class ShowBannerArgs {
 }
 
 @TauriPlugin
-class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
+class AdmobBannerPlugin internal constructor(
+    private val activity: Activity,
+    private val consentInformationProvider: (Activity) -> ConsentInformation,
+    private val consentFormLoader: (Activity, ConsentForm.OnConsentFormDismissedListener) -> Unit,
+    private val privacyOptionsFormShower: (Activity, ConsentForm.OnConsentFormDismissedListener) -> Unit,
+    private val mobileAdsInitializer: (Activity) -> Unit,
+    private val adViewFactory: (Activity) -> AdView,
+) : Plugin(activity) {
+
+    constructor(activity: Activity) : this(
+        activity = activity,
+        consentInformationProvider = { UserMessagingPlatform.getConsentInformation(it) },
+        consentFormLoader = { act, listener ->
+            UserMessagingPlatform.loadAndShowConsentFormIfRequired(act, listener)
+        },
+        privacyOptionsFormShower = { act, listener ->
+            UserMessagingPlatform.showPrivacyOptionsForm(act, listener)
+        },
+        mobileAdsInitializer = { act ->
+            MobileAds.initialize(act) { _ -> }
+        },
+        adViewFactory = { act -> AdView(act) },
+    )
 
     private var adView: AdView? = null
     private var consentInformation: ConsentInformation? = null
-    private val mobileAdsInitialized = AtomicBoolean(false)
-    private val backgroundExecutor = Executors.newSingleThreadExecutor()
+    private val isMobileAdsInitialized = AtomicBoolean(false)
+
+    private fun initializeMobileAdsIfConsented(consentInfo: ConsentInformation?) {
+        if (consentInfo?.canRequestAds() == true && isMobileAdsInitialized.compareAndSet(false, true)) {
+            mobileAdsInitializer(activity)
+        }
+    }
 
     @Command
     fun initialize(invoke: Invoke) {
@@ -42,7 +69,7 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
             .setTagForUnderAgeOfConsent(false)
             .build()
 
-        val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
+        val consentInfo = consentInformationProvider(activity)
         consentInformation = consentInfo
 
         consentInfo.requestConsentInfoUpdate(
@@ -50,34 +77,28 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
             params,
             {
                 if (consentInfo.isConsentFormAvailable) {
-                    UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { _ ->
+                    consentFormLoader(activity) { _ ->
+                        initializeMobileAdsIfConsented(consentInfo)
                         invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
                     }
                 } else {
+                    initializeMobileAdsIfConsented(consentInfo)
                     invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
                 }
             },
             { _ ->
+                initializeMobileAdsIfConsented(consentInfo)
                 invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
             }
         )
-
-        initializeMobileAdsAsync()
-    }
-
-    internal fun initializeMobileAdsAsync(
-        initializeSdk: (Context) -> Unit = { context -> MobileAds.initialize(context) { _ -> } }
-    ) {
-        if (mobileAdsInitialized.compareAndSet(false, true)) {
-            val appContext = activity.applicationContext
-            backgroundExecutor.execute {
-                initializeSdk(appContext)
-            }
-        }
     }
 
     @Command
     fun show_banner(invoke: Invoke) {
+        if (consentInformation?.canRequestAds() != true) {
+            invoke.reject(CONSENT_REQUIRED_ERROR)
+            return
+        }
         try {
             val args = invoke.parseArgs(ShowBannerArgs::class.java)
             showBanner(args.adUnitId)
@@ -95,16 +116,14 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
 
     @Command
     fun can_request_ads(invoke: Invoke) {
-        val can = consentInformation?.canRequestAds() ?: true
+        val can = consentInformation?.canRequestAds() ?: false
         invoke.resolve(JSObject().put("value", can))
     }
 
     @Command
     fun privacy_options_required(invoke: Invoke) {
-        // UMP 4.0.0 changed the privacy options API significantly.
-        // Always return false (not required) as a safe default; callers
-        // can always call show_privacy_options if they want to offer it.
-        invoke.resolve(JSObject().put("value", false))
+        val required = isPrivacyOptionsRequired(consentInformation)
+        invoke.resolve(JSObject().put("value", required))
     }
 
     @Command
@@ -114,16 +133,29 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
             invoke.resolve()
             return
         }
-        UserMessagingPlatform.showPrivacyOptionsForm(activity) { _ ->
-            invoke.resolve()
+        privacyOptionsFormShower(activity) { formError ->
+            initializeMobileAdsIfConsented(info)
+            handlePrivacyOptionsDismissed(
+                info = info,
+                formError = formError,
+                onHideBanner = ::hideBanner,
+                onResolve = { invoke.resolve() },
+                onReject = { message -> invoke.reject(message) },
+            )
         }
     }
 
     @Synchronized
     private fun showBanner(adUnitId: String) {
+        val consentInfo = consentInformation
+        if (consentInfo?.canRequestAds() != true) {
+            throw IllegalStateException(CONSENT_REQUIRED_ERROR)
+        }
+        initializeMobileAdsIfConsented(consentInfo)
+
         hideBanner()
 
-        val view = AdView(activity)
+        val view = adViewFactory(activity)
         view.setAdSize(AdSize.BANNER)
         view.adUnitId = adUnitId
 
@@ -133,11 +165,6 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
         )
         params.gravity = android.view.Gravity.BOTTOM
 
-        // Keep the banner above the system navigation bar. On targetSdk 35+
-        // edge-to-edge is enforced and android:id/content spans the full
-        // screen, so a plain Gravity.BOTTOM overlay would sit behind the
-        // gesture/3-button bar. Pre-35 the inset arrives as 0 (the window is
-        // already inset), so this is a no-op there.
         ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() or
@@ -155,9 +182,6 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
         rootView.addView(view, params)
         adView = view
 
-        // Insets are dispatched on attach, but the banner may be added after
-        // the initial dispatch (consent flow completes asynchronously), so
-        // re-request explicitly.
         ViewCompat.requestApplyInsets(view)
 
         view.loadAd(AdRequest.Builder().build())
@@ -169,6 +193,33 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             adView = null
+        }
+    }
+
+    companion object {
+        internal const val CONSENT_REQUIRED_ERROR =
+            "UMP consent not yet obtained; call show_privacy_options first"
+
+        internal fun isPrivacyOptionsRequired(info: ConsentInformation?): Boolean {
+            return info?.privacyOptionsRequirementStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+        }
+
+        internal fun handlePrivacyOptionsDismissed(
+            info: ConsentInformation,
+            formError: FormError?,
+            onHideBanner: () -> Unit,
+            onResolve: () -> Unit,
+            onReject: (String) -> Unit,
+        ) {
+            if (!info.canRequestAds()) {
+                onHideBanner()
+            }
+            if (formError != null) {
+                onReject("Privacy options form error (${formError.errorCode}): ${formError.message}")
+            } else {
+                onResolve()
+            }
         }
     }
 }

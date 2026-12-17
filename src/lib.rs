@@ -1,12 +1,12 @@
 //! # tauri-plugin-admob-banner
 //!
-//! A minimal Tauri 2 plugin for Android AdMob banner ads with UMP consent flow.
+//! A minimal Tauri 2 plugin for Android and iOS AdMob banner ads with UMP consent flow.
 //!
 //! Features:
 //! - Banner ads (bottom placement)
 //! - UMP (User Messaging Platform) consent flow
-//! - Google Mobile Ads SDK 25.4.0 / UMP SDK 4.0.0
-//! - Android-only (desktop returns `Unsupported`)
+//! - Google Mobile Ads SDK 25.4.0 / UMP SDK 4.0.0 (Android), GMA 13.x / UMP 3.x (iOS)
+//! - Android / iOS (desktop returns `Unsupported`)
 //!
 //! ## Usage
 //!
@@ -32,15 +32,6 @@ use tauri::{plugin::TauriPlugin, Runtime};
 #[cfg(mobile)]
 use tauri::Manager;
 
-#[cfg(any(mobile, test))]
-async fn run_blocking<T, F>(f: F) -> Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T> + Send + 'static,
-{
-    tauri::async_runtime::spawn_blocking(f).await?
-}
-
 /// Initialize the Google Mobile Ads SDK and run the UMP consent flow.
 /// Returns `true` if ads can be requested after consent.
 #[tauri::command]
@@ -50,11 +41,10 @@ async fn initialize<R: Runtime>(
 ) -> std::result::Result<bool, Error> {
     #[cfg(mobile)]
     {
-        run_blocking(move || {
-            let admob = app.state::<AdmobBanner<R>>();
-            admob.initialize()
-        })
-        .await
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
+        admob.initialize()
     }
     #[cfg(not(mobile))]
     {
@@ -71,11 +61,10 @@ async fn show_banner<R: Runtime>(
 ) -> std::result::Result<(), Error> {
     #[cfg(mobile)]
     {
-        run_blocking(move || {
-            let admob = app.state::<AdmobBanner<R>>();
-            admob.show_banner(ad_unit_id)
-        })
-        .await
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
+        admob.show_banner(ad_unit_id)
     }
     #[cfg(not(mobile))]
     {
@@ -91,11 +80,10 @@ async fn hide_banner<R: Runtime>(
 ) -> std::result::Result<(), Error> {
     #[cfg(mobile)]
     {
-        run_blocking(move || {
-            let admob = app.state::<AdmobBanner<R>>();
-            admob.hide_banner()
-        })
-        .await
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
+        admob.hide_banner()
     }
     #[cfg(not(mobile))]
     {
@@ -111,11 +99,10 @@ async fn can_request_ads<R: Runtime>(
 ) -> std::result::Result<bool, Error> {
     #[cfg(mobile)]
     {
-        run_blocking(move || {
-            let admob = app.state::<AdmobBanner<R>>();
-            admob.can_request_ads()
-        })
-        .await
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
+        admob.can_request_ads()
     }
     #[cfg(not(mobile))]
     {
@@ -131,11 +118,10 @@ async fn privacy_options_required<R: Runtime>(
 ) -> std::result::Result<bool, Error> {
     #[cfg(mobile)]
     {
-        run_blocking(move || {
-            let admob = app.state::<AdmobBanner<R>>();
-            admob.privacy_options_required()
-        })
-        .await
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
+        admob.privacy_options_required()
     }
     #[cfg(not(mobile))]
     {
@@ -151,11 +137,10 @@ async fn show_privacy_options<R: Runtime>(
 ) -> std::result::Result<(), Error> {
     #[cfg(mobile)]
     {
-        run_blocking(move || {
-            let admob = app.state::<AdmobBanner<R>>();
-            admob.show_privacy_options()
-        })
-        .await
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
+        admob.show_privacy_options()
     }
     #[cfg(not(mobile))]
     {
@@ -178,8 +163,16 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .setup(|app, api| {
             #[cfg(mobile)]
             {
-                let admob = mobile::init(app, api)?;
-                app.manage(admob);
+                match mobile::init(app, api) {
+                    Ok(admob) => {
+                        app.manage(admob);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "tauri-plugin-admob-banner: mobile plugin init failed ({err}); commands will return Error::Unsupported"
+                        );
+                    }
+                }
             }
             #[cfg(not(mobile))]
             {
@@ -190,120 +183,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(mobile)))]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Condvar, Mutex};
-    use std::time::Duration;
 
-    #[test]
-    fn blocking_bridge_calls_do_not_starve_concurrent_async_tasks() {
-        tauri::async_runtime::block_on(async {
-            let worker_count = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4);
-            let blocking_calls = worker_count + 2;
-
-            let started = Arc::new((Mutex::new(0usize), Condvar::new()));
-            let release = Arc::new((Mutex::new(false), Condvar::new()));
-
-            let mut handles = Vec::with_capacity(blocking_calls);
-            for _ in 0..blocking_calls {
-                let started = Arc::clone(&started);
-                let release = Arc::clone(&release);
-                handles.push(tauri::async_runtime::spawn(async move {
-                    run_blocking(move || {
-                        {
-                            let (lock, cvar) = &*started;
-                            let mut count = lock.lock().unwrap();
-                            *count += 1;
-                            cvar.notify_all();
-                        }
-
-                        let (lock, cvar) = &*release;
-                        let guard = lock.lock().unwrap();
-                        let (guard, _) = cvar
-                            .wait_timeout_while(guard, Duration::from_secs(3), |released| {
-                                !*released
-                            })
-                            .unwrap();
-                        Ok(*guard)
-                    })
-                    .await
-                }));
-            }
-
-            // Wait until more blocking bridge calls than async worker threads are active
-            // before spawning a concurrent async task that releases them.
-            {
-                let (lock, cvar) = &*started;
-                let guard = lock.lock().unwrap();
-                let (guard, _) = cvar
-                    .wait_timeout_while(guard, Duration::from_secs(3), |count| {
-                        *count < blocking_calls
-                    })
-                    .unwrap();
-                assert_eq!(
-                    *guard, blocking_calls,
-                    "all blocking bridge calls should start concurrently on the blocking pool"
-                );
-            }
-
-            let release_clone = Arc::clone(&release);
-            let concurrent_task = tauri::async_runtime::spawn(async move {
-                let (lock, cvar) = &*release_clone;
-                let mut released = lock.lock().unwrap();
-                *released = true;
-                cvar.notify_all();
-                true
-            });
-
-            assert!(
-                concurrent_task.await.expect("concurrent async task should not panic"),
-                "concurrent async task should complete while blocking bridge calls are waiting"
-            );
-
-            for handle in handles {
-                let signaled = handle
-                    .await
-                    .expect("outer task should join")
-                    .expect("blocking bridge call should succeed");
-                assert!(
-                    signaled,
-                    "blocking bridge call timed out instead of being released by concurrent async task"
-                );
-            }
-        });
-    }
-
-    #[test]
-    fn blocking_bridge_panic_propagates_as_tauri_error() {
-        tauri::async_runtime::block_on(async {
-            let result = run_blocking(|| -> Result<()> {
-                panic!("simulated mobile bridge panic");
-            })
-            .await;
-
-            assert!(
-                matches!(result, Err(Error::Tauri(_))),
-                "expected Error::Tauri on join failure, got: {result:?}"
-            );
-        });
-    }
-
-    #[test]
-    fn blocking_bridge_propagates_ok_and_plugin_errors() {
-        tauri::async_runtime::block_on(async {
-            let ok_result = run_blocking(|| Ok(true)).await;
-            assert!(matches!(ok_result, Ok(true)));
-
-            let err_result =
-                run_blocking(|| Err::<bool, _>(Error::Admob("test failure".into()))).await;
-            assert!(matches!(err_result, Err(Error::Admob(msg)) if msg == "test failure"));
-        });
-    }
-
-    #[cfg(not(mobile))]
     #[test]
     fn plugin_initializes_on_desktop() {
         let app = tauri::test::mock_builder()
@@ -313,7 +196,6 @@ mod tests {
         let _handle = app.handle();
     }
 
-    #[cfg(not(mobile))]
     #[test]
     fn desktop_commands_return_unsupported() {
         let app = tauri::test::mock_app();
