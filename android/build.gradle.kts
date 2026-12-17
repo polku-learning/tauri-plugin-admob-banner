@@ -53,3 +53,7 @@ dependencies {
     testImplementation("org.json:json:20231013")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
 }
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    dependsOn("testDebugUnitTest")
+}
