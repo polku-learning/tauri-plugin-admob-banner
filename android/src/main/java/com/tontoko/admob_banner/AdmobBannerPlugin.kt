@@ -1,6 +1,7 @@
 package com.tontoko.admob_banner
 
 import android.app.Activity
+import android.content.Context
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
@@ -19,6 +20,8 @@ import com.google.android.gms.ads.MobileAds
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.UserMessagingPlatform
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @InvokeArg
 class ShowBannerArgs {
@@ -30,6 +33,8 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
 
     private var adView: AdView? = null
     private var consentInformation: ConsentInformation? = null
+    private val mobileAdsInitialized = AtomicBoolean(false)
+    private val backgroundExecutor = Executors.newSingleThreadExecutor()
 
     @Command
     fun initialize(invoke: Invoke) {
@@ -57,7 +62,18 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
             }
         )
 
-        MobileAds.initialize(activity) { _ -> }
+        initializeMobileAdsAsync()
+    }
+
+    internal fun initializeMobileAdsAsync(
+        initializeSdk: (Context) -> Unit = { context -> MobileAds.initialize(context) { _ -> } }
+    ) {
+        if (mobileAdsInitialized.compareAndSet(false, true)) {
+            val appContext = activity.applicationContext
+            backgroundExecutor.execute {
+                initializeSdk(appContext)
+            }
+        }
     }
 
     @Command
