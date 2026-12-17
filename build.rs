@@ -61,10 +61,14 @@ mod ios_build {
         println!("cargo:rerun-if-changed={}", ios_dir.join("Sources").display());
 
         let target = std::env::var("TARGET").expect("missing TARGET");
-        let (sdk, arch) = match target.as_str() {
-            "aarch64-apple-ios" => ("iphoneos", "arm64"),
-            "aarch64-apple-ios-sim" => ("iphonesimulator", "arm64"),
-            "x86_64-apple-ios" => ("iphonesimulator", "x86_64"),
+        let (sdk, arch, destination) = match target.as_str() {
+            "aarch64-apple-ios" => ("iphoneos", "arm64", "generic/platform=iOS"),
+            "aarch64-apple-ios-sim" => {
+                ("iphonesimulator", "arm64", "generic/platform=iOS Simulator")
+            }
+            "x86_64-apple-ios" => {
+                ("iphonesimulator", "x86_64", "generic/platform=iOS Simulator")
+            }
             _ => return,
         };
 
@@ -83,6 +87,8 @@ mod ios_build {
                 "build",
                 "-scheme",
                 &pkg_name,
+                "-destination",
+                destination,
                 "-configuration",
                 configuration,
                 "-sdk",
