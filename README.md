@@ -76,18 +76,10 @@ const canRequestAds = await invoke('plugin:admob-banner|initialize');
 ### Show Banner
 
 ```javascript
-import { listen } from '@tauri-apps/api/event';
-
-// Listen for banner height updates on rotation or hide (0 when hidden)
-await listen('admob-banner-height', (event) => {
-  const height = event.payload; // logical height in dp/pt (CSS pixels)
+// Use Google's test ad unit ID during development
+await invoke('plugin:admob-banner|show_banner', {
+  adUnitId: 'ca-app-pub-3940256099942544/9214589741'
 });
-
-// Use Google's platform-appropriate test ad unit ID during development
-const height = await invoke('plugin:admob-banner|show_banner', {
-  adUnitId: 'ca-app-pub-3940256099942544/9214589741' // Android test ID
-});
-// height: number — logical banner height in dp/pt (CSS pixels)
 ```
 
 ### Hide Banner
