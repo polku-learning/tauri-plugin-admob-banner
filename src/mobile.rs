@@ -1,5 +1,5 @@
+use crate::models::ShowBannerArgs;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
 use tauri::{
     plugin::{PluginApi, PluginHandle},
     AppHandle, Runtime,
@@ -10,14 +10,6 @@ const PLUGIN_IDENTIFIER: &str = "com.tontoko.admob_banner";
 
 /// Android plugin handle — wraps the Kotlin `AdmobBannerPlugin`.
 pub struct AdmobBanner<R: Runtime>(pub PluginHandle<R>);
-
-/// Arguments for the `show_banner` Kotlin command.
-/// Field names must match the Kotlin `@InvokeArg` class (camelCase).
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ShowBannerArgs {
-    ad_unit_id: String,
-}
 
 /// Initializes the Kotlin plugin class on Android.
 pub fn init<R: Runtime, C: DeserializeOwned>(
