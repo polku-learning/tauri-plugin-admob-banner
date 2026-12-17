@@ -20,6 +20,7 @@
 mod error;
 #[cfg(mobile)]
 mod mobile;
+mod models;
 
 pub use error::{Error, Result};
 
@@ -182,18 +183,49 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(mobile)))]
 mod tests {
     use super::*;
 
     #[test]
-    fn unsupported_error_serializes_cleanly() {
-        let json = serde_json::to_string(&Error::Unsupported).unwrap();
-        assert_eq!(json, "\"Not available on this platform\"");
+    fn plugin_initializes_on_desktop() {
+        let app = tauri::test::mock_builder()
+            .plugin(init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("plugin should build with mock app");
+        let _handle = app.handle();
     }
 
     #[test]
-    fn init_builds_plugin_without_panicking() {
-        let _plugin: TauriPlugin<tauri::Wry> = init();
+    fn desktop_commands_return_unsupported() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        tauri::async_runtime::block_on(async move {
+            assert!(matches!(
+                initialize(handle.clone(), None).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                show_banner(handle.clone(), "ca-app-pub-test/123".into()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                hide_banner(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                can_request_ads(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                privacy_options_required(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                show_privacy_options(handle).await,
+                Err(Error::Unsupported)
+            ));
+        });
     }
 }

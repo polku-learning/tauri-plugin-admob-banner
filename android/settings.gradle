@@ -4,6 +4,10 @@ pluginManagement {
         mavenCentral()
         gradlePluginPortal()
     }
+    plugins {
+        id("com.android.library") version "8.5.1"
+        id("org.jetbrains.kotlin.android") version "1.9.25"
+    }
 }
 
 dependencyResolutionManagement {
@@ -14,4 +18,6 @@ dependencyResolutionManagement {
     }
 }
 
-include(":tauri-plugin-admob-banner")
+rootProject.name = "tauri-plugin-admob-banner"
+include(":tauri-android")
+project(":tauri-android").projectDir = file(".tauri/tauri-api")
