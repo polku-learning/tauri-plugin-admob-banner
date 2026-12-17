@@ -1,8 +1,8 @@
 import Foundation
 import GoogleMobileAds
-import GoogleUserMessagingPlatform
 import Tauri
 import UIKit
+import UserMessagingPlatform
 import WebKit
 
 /// `show_banner` arguments (contract: `{ adUnitId }`; the Rust side
@@ -15,7 +15,7 @@ struct ShowBannerArgs: Decodable {
 /// (Kotlin) `AdmobBannerPlugin` command for command:
 ///
 /// - `initialize` runs the UMP consent flow
-///   (`requestConsentInfoUpdate` + `loadAndShowIfRequired`) and starts the
+///   (`requestConsentInfoUpdate` + `loadAndPresentIfRequired`) and starts the
 ///   Google Mobile Ads SDK in parallel, resolving
 ///   `{ can_request_ads: Bool }` once the consent step settles. Like the
 ///   Kotlin side, consent errors do not reject — the invoke resolves with
@@ -32,7 +32,7 @@ struct ShowBannerArgs: Decodable {
 /// main-queue-confined.
 class AdmobBannerPlugin: Plugin {
   /// The live banner view, if any. A new `show_banner` replaces it.
-  private var bannerView: GADBannerView?
+  private var bannerView: BannerView?
   /// Ad unit of the current banner, kept so an orientation change can
   /// rebuild the banner (the adaptive size depends on the width).
   private var currentAdUnitId: String?
@@ -69,10 +69,10 @@ class AdmobBannerPlugin: Plugin {
         return
       }
 
-      let parameters = UMPRequestParameters()
-      parameters.tagForUnderAgeOfConsent = false
+      let parameters = RequestParameters()
+      parameters.isTaggedForUnderAgeOfConsent = false
 
-      let consentInformation = UMPConsentInformation.sharedInstance
+      let consentInformation = ConsentInformation.shared
       consentInformation.requestConsentInfoUpdate(with: parameters) { _ in
         // UMP delivers its callbacks on the main queue; hop anyway so all
         // state access stays main-queue-confined. Both the success and the
@@ -82,7 +82,7 @@ class AdmobBannerPlugin: Plugin {
           if consentInformation.formStatus == .available,
             let viewController = self.presentingViewController()
           {
-            UMPConsentForm.loadAndShowIfRequired(from: viewController) { _ in
+            ConsentForm.loadAndPresentIfRequired(from: viewController) { _ in
               invoke.resolve(["can_request_ads": consentInformation.canRequestAds])
             }
           } else {
@@ -94,7 +94,7 @@ class AdmobBannerPlugin: Plugin {
       // Mirrors the Kotlin side: the GMA SDK start is kicked off
       // immediately, in parallel with the consent flow, and its
       // completion is not awaited before resolving.
-      GADMobileAds.sharedInstance().start { _ in }
+      MobileAds.shared.start { _ in }
     }
   }
 
@@ -130,14 +130,14 @@ class AdmobBannerPlugin: Plugin {
 
   @objc public func can_request_ads(_ invoke: Invoke) throws {
     DispatchQueue.main.async {
-      invoke.resolve(["value": UMPConsentInformation.sharedInstance.canRequestAds])
+      invoke.resolve(["value": ConsentInformation.shared.canRequestAds])
     }
   }
 
   @objc public func privacy_options_required(_ invoke: Invoke) throws {
     DispatchQueue.main.async {
       invoke.resolve([
-        "value": UMPConsentInformation.sharedInstance.privacyOptionsRequirementStatus
+        "value": ConsentInformation.shared.privacyOptionsRequirementStatus
           == .required
       ])
     }
@@ -151,7 +151,7 @@ class AdmobBannerPlugin: Plugin {
         invoke.resolve()
         return
       }
-      UMPConsentForm.presentPrivacyOptionsForm(from: viewController) { _ in
+      ConsentForm.presentPrivacyOptionsForm(from: viewController) { _ in
         invoke.resolve()
       }
     }
@@ -180,10 +180,10 @@ class AdmobBannerPlugin: Plugin {
     // Anchored adaptive size for the current orientation, sized from the
     // horizontal safe area width so landscape cutouts/notches are respected.
     let width = safeAreaWidth(in: container)
-    let adSize = GADCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(width)
+    let adSize = currentOrientationAnchoredAdaptiveBanner(width: width)
     let height = Double(adSize.size.height)
 
-    let banner = GADBannerView(adSize: adSize)
+    let banner = BannerView(adSize: adSize)
     banner.adUnitID = adUnitId
     banner.rootViewController = presentingViewController()
     banner.translatesAutoresizingMaskIntoConstraints = false
@@ -199,7 +199,7 @@ class AdmobBannerPlugin: Plugin {
     ])
     bannerView = banner
 
-    banner.load(GADRequest())
+    banner.load(Request())
     emitBannerHeight(height)
     return height
   }
@@ -214,7 +214,8 @@ class AdmobBannerPlugin: Plugin {
   }
 
   private func emitBannerHeight(_ height: Double) {
-    trigger("banner_height_changed", data: ["height": height])
+    let payload: JSObject = ["height": height]
+    trigger("banner_height_changed", data: payload)
   }
 
   /// The anchored adaptive size depends on the current safe area width, so
