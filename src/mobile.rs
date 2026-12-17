@@ -17,8 +17,8 @@ const NATIVE_BANNER_HEIGHT_EVENT: &str = "banner_height_changed";
 tauri::ios_plugin_binding!(init_plugin_admob_banner);
 
 /// Mobile plugin handle — wraps the native `AdmobBannerPlugin`
-/// (Kotlin on Android, Swift on iOS).
-pub struct AdmobBanner<R: Runtime>(pub PluginHandle<R>);
+/// (Kotlin on Android, Swift on iOS), or `None` on unsupported mobile targets.
+pub struct AdmobBanner<R: Runtime>(pub Option<PluginHandle<R>>);
 
 #[derive(Serialize)]
 struct RegisterListenerArgs {
@@ -31,6 +31,8 @@ struct BannerHeightResponse {
     height: f64,
 }
 /// Initializes the native plugin class (Kotlin on Android, Swift on iOS).
+/// Unsupported mobile targets return an empty handle so plugin setup remains
+/// non-fatal and commands return `Error::Unsupported` when invoked.
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
     api: PluginApi<R, C>,
@@ -62,20 +64,24 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
             },
         );
 
-        Ok(AdmobBanner(handle))
+        Ok(AdmobBanner(Some(handle)))
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (app, api);
-        Err(crate::Error::Unsupported)
+        Ok(AdmobBanner(None))
     }
 }
 
 impl<R: Runtime> AdmobBanner<R> {
+    fn handle(&self) -> crate::Result<&PluginHandle<R>> {
+        self.0.as_ref().ok_or(crate::Error::Unsupported)
+    }
+
     pub fn initialize(&self) -> crate::Result<bool> {
         let v = self
-            .0
+            .handle()?
             .run_mobile_plugin::<serde_json::Value>("initialize", ())?;
         v.get("can_request_ads")
             .and_then(|b| b.as_bool())
@@ -85,19 +91,19 @@ impl<R: Runtime> AdmobBanner<R> {
     pub fn show_banner(&self, ad_unit_id: String) -> crate::Result<f64> {
         let args = ShowBannerArgs { ad_unit_id };
         let resp = self
-            .0
+            .handle()?
             .run_mobile_plugin::<BannerHeightResponse>("show_banner", args)?;
         Ok(sanitize_banner_height(resp.height))
     }
 
     pub fn hide_banner(&self) -> crate::Result<()> {
-        self.0.run_mobile_plugin::<()>("hide_banner", ())?;
+        self.handle()?.run_mobile_plugin::<()>("hide_banner", ())?;
         Ok(())
     }
 
     pub fn can_request_ads(&self) -> crate::Result<bool> {
         let v = self
-            .0
+            .handle()?
             .run_mobile_plugin::<serde_json::Value>("can_request_ads", ())?;
         v.get("value")
             .and_then(|b| b.as_bool())
@@ -106,7 +112,7 @@ impl<R: Runtime> AdmobBanner<R> {
 
     pub fn privacy_options_required(&self) -> crate::Result<bool> {
         let v = self
-            .0
+            .handle()?
             .run_mobile_plugin::<serde_json::Value>("privacy_options_required", ())?;
         v.get("value")
             .and_then(|b| b.as_bool())
@@ -114,7 +120,8 @@ impl<R: Runtime> AdmobBanner<R> {
     }
 
     pub fn show_privacy_options(&self) -> crate::Result<()> {
-        self.0.run_mobile_plugin::<()>("show_privacy_options", ())?;
+        self.handle()?
+            .run_mobile_plugin::<()>("show_privacy_options", ())?;
         Ok(())
     }
 }

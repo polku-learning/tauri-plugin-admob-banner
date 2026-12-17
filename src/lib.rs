@@ -55,7 +55,9 @@ async fn initialize<R: Runtime>(
 ) -> std::result::Result<bool, Error> {
     #[cfg(mobile)]
     {
-        let admob = app.state::<AdmobBanner<R>>();
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
         admob.initialize()
     }
     #[cfg(not(mobile))]
@@ -74,7 +76,9 @@ async fn show_banner<R: Runtime>(
 ) -> std::result::Result<f64, Error> {
     #[cfg(mobile)]
     {
-        let admob = app.state::<AdmobBanner<R>>();
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
         admob.show_banner(ad_unit_id)
     }
     #[cfg(not(mobile))]
@@ -91,7 +95,9 @@ async fn hide_banner<R: Runtime>(
 ) -> std::result::Result<(), Error> {
     #[cfg(mobile)]
     {
-        let admob = app.state::<AdmobBanner<R>>();
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
         admob.hide_banner()
     }
     #[cfg(not(mobile))]
@@ -108,7 +114,9 @@ async fn can_request_ads<R: Runtime>(
 ) -> std::result::Result<bool, Error> {
     #[cfg(mobile)]
     {
-        let admob = app.state::<AdmobBanner<R>>();
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
         admob.can_request_ads()
     }
     #[cfg(not(mobile))]
@@ -125,7 +133,9 @@ async fn privacy_options_required<R: Runtime>(
 ) -> std::result::Result<bool, Error> {
     #[cfg(mobile)]
     {
-        let admob = app.state::<AdmobBanner<R>>();
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
         admob.privacy_options_required()
     }
     #[cfg(not(mobile))]
@@ -142,7 +152,9 @@ async fn show_privacy_options<R: Runtime>(
 ) -> std::result::Result<(), Error> {
     #[cfg(mobile)]
     {
-        let admob = app.state::<AdmobBanner<R>>();
+        let admob = app
+            .try_state::<AdmobBanner<R>>()
+            .ok_or(Error::Unsupported)?;
         admob.show_privacy_options()
     }
     #[cfg(not(mobile))]
@@ -166,8 +178,16 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .setup(|app, api| {
             #[cfg(mobile)]
             {
-                let admob = mobile::init(app, api)?;
-                app.manage(admob);
+                match mobile::init(app, api) {
+                    Ok(admob) => {
+                        app.manage(admob);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "tauri-plugin-admob-banner: mobile plugin init failed ({err}); commands will return Error::Unsupported"
+                        );
+                    }
+                }
             }
             #[cfg(not(mobile))]
             {

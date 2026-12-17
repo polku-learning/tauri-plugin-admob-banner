@@ -8,6 +8,10 @@ on:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -29,6 +33,7 @@ jobs:
               - 'Package.swift'
               - '**/Package.swift'
               - 'Cargo.toml'
+              - 'build.rs'
               - 'src/**'
 
   linux:
@@ -95,26 +100,13 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check Rust iOS target
-        run: cargo check --target aarch64-apple-ios
-
-      - name: Compile iOS Swift package
+      - name: Build iOS Rust target and Swift package
         run: |
-          if [ -f "ios/Package.swift" ]; then
-            cd ios
-            xcodebuild \
-              -scheme tauri-plugin-admob-banner \
-              -destination 'generic/platform=iOS Simulator' \
-              CODE_SIGNING_ALLOWED=NO \
-              build
-          elif [ -f "Package.swift" ]; then
-            xcodebuild \
-              -scheme tauri-plugin-admob-banner \
-              -destination 'generic/platform=iOS Simulator' \
-              CODE_SIGNING_ALLOWED=NO \
-              build
-          else
-            echo "No Package.swift found yet; skipping Swift compilation."
+          set -o pipefail
+          if ! cargo build --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build.log; then
+            msg=$(tail -n 40 /tmp/ios-build.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS build failed::$msg"
+            exit 1
           fi
 
   ci-gate:
