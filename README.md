@@ -4,8 +4,8 @@ A minimal **Tauri 2** plugin for **Android and iOS AdMob banner ads** with **UMP
 
 ## Features
 
-- 🏷️ Banner ads (bottom placement)
-- 🔒 UMP (User Messaging Platform) GDPR consent flow
+- 🏷️ Banner ads (bottom placement, anchored adaptive sizing, logical height events)
+- 🔒 UMP (User Messaging Platform) GDPR consent flow with native consent gating
 - 📦 Google Mobile Ads SDK 25.4.0 / UMP SDK 4.0.0 (Android), GMA 13.x / UMP 3.x (iOS)
 - 🤖🍎 Android & iOS (desktop returns `Unsupported`)
 
@@ -55,6 +55,8 @@ refuses to start without it):
 ```xml
 <key>GADApplicationIdentifier</key>
 <string>ca-app-pub-XXXXXXXXXXXXXXXX~XXXXXXXXXX</string>
+<key>GADDelayAppMeasurementInit</key>
+<true/>
 ```
 
 This plugin never requests App Tracking Transparency authorization, so
@@ -64,7 +66,7 @@ This plugin never requests App Tracking Transparency authorization, so
 
 ### Initialize (with UMP consent)
 
-Call once at startup. This runs the UMP consent flow and initializes the GMA SDK.
+Call once at startup. This runs the UMP consent flow and initializes the GMA SDK once consent allows requesting ads.
 
 ```javascript
 import { invoke } from '@tauri-apps/api/core';
@@ -76,10 +78,18 @@ const canRequestAds = await invoke('plugin:admob-banner|initialize');
 ### Show Banner
 
 ```javascript
-// Use Google's test ad unit ID during development
-await invoke('plugin:admob-banner|show_banner', {
-  adUnitId: 'ca-app-pub-3940256099942544/9214589741'
+import { listen } from '@tauri-apps/api/event';
+
+// Listen for banner height updates on rotation or hide (0 when hidden)
+await listen('admob-banner-height', (event) => {
+  const height = event.payload; // logical height in dp/pt (CSS pixels)
 });
+
+// Use Google's platform-appropriate test ad unit ID during development
+const height = await invoke('plugin:admob-banner|show_banner', {
+  adUnitId: 'ca-app-pub-3940256099942544/9214589741' // Android test ID
+});
+// height: number — logical banner height in dp/pt (CSS pixels)
 ```
 
 ### Hide Banner

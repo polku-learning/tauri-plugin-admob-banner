@@ -12,7 +12,8 @@ struct ShowBannerArgs: Decodable {
 }
 
 /// iOS implementation of the AdMob banner plugin. Mirrors the Android
-/// (Kotlin) `AdmobBannerPlugin` command for command with UMP consent gating.
+/// (Kotlin) `AdmobBannerPlugin` command for command with UMP consent gating,
+/// anchored adaptive safe-area sizing, and logical banner height reporting.
 class AdmobBannerPlugin: Plugin {
   private static let consentRequiredError =
     "UMP consent not yet obtained; call show_privacy_options first"
@@ -20,7 +21,7 @@ class AdmobBannerPlugin: Plugin {
   /// The live banner view, if any. A new `show_banner` replaces it.
   private var bannerView: BannerView?
   /// Ad unit of the current banner, kept so an orientation change can
-  /// rebuild the banner (the adaptive size depends on the width).
+  /// rebuild the banner (the adaptive size depends on the safe-area width).
   private var currentAdUnitId: String?
   /// Tracks whether `initialize` has been called on this plugin instance.
   private var hasInitialized = false
@@ -119,14 +120,14 @@ class AdmobBannerPlugin: Plugin {
         return
       }
       self.startMobileAdsIfConsented()
-      self.showBanner(adUnitId: args.adUnitId, in: container)
-      invoke.resolve()
+      let height = self.showBanner(adUnitId: args.adUnitId, in: container)
+      invoke.resolve(["height": height])
     }
   }
 
   @objc public func hide_banner(_ invoke: Invoke) throws {
     DispatchQueue.main.async { [weak self] in
-      self?.hideBanner()
+      self?.hideBanner(emitEvent: true)
       invoke.resolve()
     }
   }
@@ -157,7 +158,7 @@ class AdmobBannerPlugin: Plugin {
       ConsentForm.presentPrivacyOptionsForm(from: viewController) { [weak self] formError in
         DispatchQueue.main.async {
           if !ConsentInformation.shared.canRequestAds {
-            self?.hideBanner()
+            self?.hideBanner(emitEvent: true)
           } else {
             self?.startMobileAdsIfConsented()
           }
@@ -174,13 +175,27 @@ class AdmobBannerPlugin: Plugin {
 
   // MARK: - Banner lifecycle (main queue only)
 
-  private func showBanner(adUnitId: String, in container: UIView) {
-    hideBanner()
+  private func safeAreaWidth(in container: UIView) -> CGFloat {
+    let layoutWidth = container.safeAreaLayoutGuide.layoutFrame.width
+    if layoutWidth > 0 {
+      return layoutWidth
+    }
+    let insetWidth =
+      container.bounds.width - container.safeAreaInsets.left - container.safeAreaInsets.right
+    if insetWidth > 0 {
+      return insetWidth
+    }
+    return UIScreen.main.bounds.width
+  }
+
+  @discardableResult
+  private func showBanner(adUnitId: String, in container: UIView) -> Double {
+    hideBanner(emitEvent: false)
     currentAdUnitId = adUnitId
 
-    let width =
-      container.bounds.width > 0 ? container.bounds.width : UIScreen.main.bounds.width
+    let width = safeAreaWidth(in: container)
     let adSize = largeAnchoredAdaptiveBanner(width: width)
+    let height = Double(adSize.size.height)
 
     let banner = BannerView(adSize: adSize)
     banner.adUnitID = adUnitId
@@ -189,20 +204,29 @@ class AdmobBannerPlugin: Plugin {
     container.addSubview(banner)
 
     NSLayoutConstraint.activate([
-      banner.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-      banner.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      banner.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor),
+      banner.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor),
       banner.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor),
       banner.heightAnchor.constraint(equalToConstant: adSize.size.height),
     ])
     bannerView = banner
 
     banner.load(Request())
+    emitBannerHeight(height)
+    return height
   }
 
-  private func hideBanner() {
+  private func hideBanner(emitEvent: Bool = true) {
     bannerView?.removeFromSuperview()
     bannerView = nil
     currentAdUnitId = nil
+    if emitEvent {
+      emitBannerHeight(0.0)
+    }
+  }
+
+  private func emitBannerHeight(_ height: Double) {
+    trigger("banner_height_changed", data: ["height": height])
   }
 
   @objc private func orientationDidChange() {
@@ -214,8 +238,7 @@ class AdmobBannerPlugin: Plugin {
       else {
         return
       }
-      let width =
-        container.bounds.width > 0 ? container.bounds.width : UIScreen.main.bounds.width
+      let width = self.safeAreaWidth(in: container)
       if abs(banner.adSize.size.width - width) > 1 {
         self.showBanner(adUnitId: adUnitId, in: container)
       }

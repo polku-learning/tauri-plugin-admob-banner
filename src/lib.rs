@@ -3,7 +3,7 @@
 //! A minimal Tauri 2 plugin for Android and iOS AdMob banner ads with UMP consent flow.
 //!
 //! Features:
-//! - Banner ads (bottom placement)
+//! - Banner ads (bottom placement, anchored adaptive sizing)
 //! - UMP (User Messaging Platform) consent flow
 //! - Google Mobile Ads SDK 25.4.0 / UMP SDK 4.0.0 (Android), GMA 13.x / UMP 3.x (iOS)
 //! - Android / iOS (desktop returns `Unsupported`)
@@ -31,6 +31,20 @@ use tauri::{plugin::TauriPlugin, Runtime};
 
 #[cfg(mobile)]
 use tauri::Manager;
+
+/// Event emitted to the frontend whenever the banner height changes (show, rotation, hide).
+/// Payload is the logical height in dp/pt (`f64`), or `0.0` when hidden.
+pub const BANNER_HEIGHT_EVENT: &str = "admob-banner-height";
+
+/// Sanitize a reported banner height so non-finite or negative values collapse to `0.0`.
+#[cfg_attr(not(any(mobile, test)), allow(dead_code))]
+pub(crate) fn sanitize_banner_height(height: f64) -> f64 {
+    if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        0.0
+    }
+}
 
 #[cfg(any(mobile, test))]
 async fn run_blocking<T, F>(f: F) -> Result<T>
@@ -66,11 +80,12 @@ async fn initialize<R: Runtime>(
 }
 
 /// Show a banner ad at the bottom of the screen.
+/// Returns the logical banner height in dp/pt (CSS pixels).
 #[tauri::command]
 async fn show_banner<R: Runtime>(
     app: tauri::AppHandle<R>,
     ad_unit_id: String,
-) -> std::result::Result<(), Error> {
+) -> std::result::Result<f64, Error> {
     #[cfg(mobile)]
     {
         run_blocking(move || {
@@ -215,6 +230,21 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
+
+    #[test]
+    fn sanitize_banner_height_accepts_positive_finite_values() {
+        assert_eq!(sanitize_banner_height(50.0), 50.0);
+        assert_eq!(sanitize_banner_height(64.5), 64.5);
+    }
+
+    #[test]
+    fn sanitize_banner_height_clamps_non_positive_and_non_finite_to_zero() {
+        assert_eq!(sanitize_banner_height(0.0), 0.0);
+        assert_eq!(sanitize_banner_height(-10.0), 0.0);
+        assert_eq!(sanitize_banner_height(f64::NAN), 0.0);
+        assert_eq!(sanitize_banner_height(f64::INFINITY), 0.0);
+        assert_eq!(sanitize_banner_height(f64::NEG_INFINITY), 0.0);
+    }
 
     #[cfg(not(mobile))]
     #[test]

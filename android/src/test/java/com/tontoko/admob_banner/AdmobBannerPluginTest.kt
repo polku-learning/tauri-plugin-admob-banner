@@ -2,14 +2,11 @@ package com.tontoko.admob_banner
 
 import android.app.Activity
 import android.content.Context
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import android.widget.FrameLayout
 import app.tauri.plugin.Invoke
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.ump.ConsentForm
 import com.google.android.ump.ConsentInformation
@@ -29,7 +26,11 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class AdmobBannerPluginTest {
 
@@ -118,7 +119,10 @@ class AdmobBannerPluginTest {
         pendingPrivacyOptionsDismiss = null
     }
 
-    private fun createPlugin(consentInfo: ConsentInformation): AdmobBannerPlugin {
+    private fun createPlugin(
+        consentInfo: ConsentInformation,
+        heightDp: Double = 60.0,
+    ): AdmobBannerPlugin {
         return AdmobBannerPlugin(
             activity = activity,
             consentInformationProvider = { consentInfo },
@@ -128,6 +132,9 @@ class AdmobBannerPluginTest {
             adViewFactory = {
                 adViewCreateCount.incrementAndGet()
                 adView
+            },
+            bannerDimensionsResolver = { _, _ ->
+                BannerDimensions(widthDp = 360, adSize = AdSize.BANNER, heightDp = heightDp)
             },
         )
     }
@@ -304,9 +311,9 @@ class AdmobBannerPluginTest {
     }
 
     @Test
-    fun showBanner_initializesMobileAdsAndLoadsBannerWhenConsented() {
+    fun showBanner_returnsHeightAndForwardsLifecycleHooksWhenConsented() {
         val consentInfo = FakeConsentInformation(canRequest = false, formAvailable = false)
-        val plugin = createPlugin(consentInfo)
+        val plugin = createPlugin(consentInfo, heightDp = 64.0)
 
         plugin.initialize(InvokeRecorder().create("initialize"))
         consentInfo.onSuccess!!.onConsentInfoUpdateSuccess()
@@ -319,10 +326,20 @@ class AdmobBannerPluginTest {
 
         assertNotNull(recorder.resolvedData)
         assertNull(recorder.rejectedData)
+        assertEquals(64.0, JSONObject(recorder.resolvedData!!).getDouble("height"), 1e-6)
         assertEquals(1, mobileAdsInitCount.get())
         assertEquals(1, adViewCreateCount.get())
         verify(adView).adUnitId = "ca-app-pub-test/3"
         verify(adView).loadAd(any(AdRequest::class.java))
+
+        plugin.onPause()
+        verify(adView).pause()
+
+        plugin.onResume()
+        verify(adView).resume()
+
+        plugin.onDestroy()
+        verify(adView).destroy()
     }
 
     @Test
@@ -330,7 +347,6 @@ class AdmobBannerPluginTest {
         val info = FakeConsentInformation(privacyStatus = PrivacyOptionsRequirementStatus.REQUIRED)
         val plugin = createPlugin(info)
 
-        // Before initialize: uninitialized returns false
         val beforeInit = InvokeRecorder()
         plugin.privacy_options_required(beforeInit.create("privacy_options_required"))
         assertFalse(JSONObject(beforeInit.resolvedData!!).getBoolean("value"))
@@ -363,7 +379,6 @@ class AdmobBannerPluginTest {
         plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"ca-app-pub-test/4"}"""))
         assertEquals(1, adViewCreateCount.get())
 
-        // Revoke consent in privacy options form -> destroys active banner
         info.canRequest = false
         val revokeRecorder = InvokeRecorder()
         plugin.show_privacy_options(revokeRecorder.create("show_privacy_options"))
@@ -372,7 +387,6 @@ class AdmobBannerPluginTest {
         assertNull(revokeRecorder.rejectedData)
         verify(adView).destroy()
 
-        // FormError -> rejects invoke with code and message
         val errRecorder = InvokeRecorder()
         plugin.show_privacy_options(errRecorder.create("show_privacy_options"))
         pendingPrivacyOptionsDismiss!!.onConsentFormDismissed(FormError(3, "Form unavailable"))
