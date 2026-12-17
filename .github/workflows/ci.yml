@@ -39,4 +39,11 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Build iOS target and Swift package
-        run: cargo build --target aarch64-apple-ios
+        run: |
+          set -o pipefail
+          if ! cargo build --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build.log; then
+            tail -n 30 /tmp/ios-build.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
