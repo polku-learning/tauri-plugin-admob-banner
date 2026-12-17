@@ -1,8 +1,8 @@
 import Foundation
 import GoogleMobileAds
-import GoogleUserMessagingPlatform
 import Tauri
 import UIKit
+import UserMessagingPlatform
 import WebKit
 
 /// `show_banner` arguments (contract: `{ adUnitId }`; the Rust side
@@ -15,8 +15,8 @@ struct ShowBannerArgs: Decodable {
 /// (Kotlin) `AdmobBannerPlugin` command for command:
 ///
 /// - `initialize` runs the UMP consent flow
-///   (`requestConsentInfoUpdate` + `loadAndShowIfRequired`) and starts the
-///   Google Mobile Ads SDK in parallel, resolving
+///   (`requestConsentInfoUpdate` + `ConsentForm.loadAndPresentIfRequired`) and
+///   starts the Google Mobile Ads SDK in parallel, resolving
 ///   `{ can_request_ads: Bool }` once the consent step settles. Like the
 ///   Kotlin side, consent errors do not reject — the invoke resolves with
 ///   whatever `canRequestAds` reports at that point.
@@ -32,7 +32,7 @@ struct ShowBannerArgs: Decodable {
 /// main-queue-confined.
 class AdmobBannerPlugin: Plugin {
   /// The live banner view, if any. A new `show_banner` replaces it.
-  private var bannerView: GADBannerView?
+  private var bannerView: BannerView?
   /// Ad unit of the current banner, kept so an orientation change can
   /// rebuild the banner (the adaptive size depends on the width).
   private var currentAdUnitId: String?
@@ -40,10 +40,19 @@ class AdmobBannerPlugin: Plugin {
   /// Weak on purpose: the WebView is owned by the Tauri runtime.
   private weak var webView: WKWebView?
 
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
+
   /// Called by the Tauri plugin manager when the WebView is created;
   /// captures the WebView as a fallback anchor for the banner container.
   public override func load(webview: WKWebView) {
     self.webView = webview
+    NotificationCenter.default.removeObserver(
+      self,
+      name: UIDevice.orientationDidChangeNotification,
+      object: nil
+    )
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(orientationDidChange),
@@ -61,10 +70,10 @@ class AdmobBannerPlugin: Plugin {
         return
       }
 
-      let parameters = UMPRequestParameters()
-      parameters.tagForUnderAgeOfConsent = false
+      let parameters = RequestParameters()
+      parameters.isTaggedForUnderAgeOfConsent = false
 
-      let consentInformation = UMPConsentInformation.sharedInstance
+      let consentInformation = ConsentInformation.shared
       consentInformation.requestConsentInfoUpdate(with: parameters) { _ in
         // UMP delivers its callbacks on the main queue; hop anyway so all
         // state access stays main-queue-confined. Both the success and the
@@ -74,7 +83,7 @@ class AdmobBannerPlugin: Plugin {
           if consentInformation.formStatus == .available,
             let viewController = self.presentingViewController()
           {
-            UMPConsentForm.loadAndShowIfRequired(from: viewController) { _ in
+            ConsentForm.loadAndPresentIfRequired(from: viewController) { _ in
               invoke.resolve(["can_request_ads": consentInformation.canRequestAds])
             }
           } else {
@@ -86,7 +95,7 @@ class AdmobBannerPlugin: Plugin {
       // Mirrors the Kotlin side: the GMA SDK start is kicked off
       // immediately, in parallel with the consent flow, and its
       // completion is not awaited before resolving.
-      GADMobileAds.sharedInstance().start { _ in }
+      MobileAds.shared.start { _ in }
     }
   }
 
@@ -121,14 +130,18 @@ class AdmobBannerPlugin: Plugin {
   }
 
   @objc public func can_request_ads(_ invoke: Invoke) throws {
-    invoke.resolve(["value": UMPConsentInformation.sharedInstance.canRequestAds])
+    DispatchQueue.main.async {
+      invoke.resolve(["value": ConsentInformation.shared.canRequestAds])
+    }
   }
 
   @objc public func privacy_options_required(_ invoke: Invoke) throws {
-    invoke.resolve([
-      "value": UMPConsentInformation.sharedInstance.privacyOptionsRequirementStatus
-        == .required
-    ])
+    DispatchQueue.main.async {
+      invoke.resolve([
+        "value": ConsentInformation.shared.privacyOptionsRequirementStatus
+          == .required
+      ])
+    }
   }
 
   @objc public func show_privacy_options(_ invoke: Invoke) throws {
@@ -139,7 +152,7 @@ class AdmobBannerPlugin: Plugin {
         invoke.resolve()
         return
       }
-      UMPConsentForm.presentPrivacyOptionsForm(from: viewController) { _ in
+      ConsentForm.presentPrivacyOptionsForm(from: viewController) { _ in
         invoke.resolve()
       }
     }
@@ -155,9 +168,9 @@ class AdmobBannerPlugin: Plugin {
     // container width (the screen width while layout has not run yet).
     let width =
       container.bounds.width > 0 ? container.bounds.width : UIScreen.main.bounds.width
-    let adSize = GADCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(width)
+    let adSize = largeAnchoredAdaptiveBanner(width: width)
 
-    let banner = GADBannerView(adSize: adSize)
+    let banner = BannerView(adSize: adSize)
     banner.adUnitID = adUnitId
     banner.rootViewController = presentingViewController()
     banner.translatesAutoresizingMaskIntoConstraints = false
@@ -174,7 +187,7 @@ class AdmobBannerPlugin: Plugin {
     ])
     bannerView = banner
 
-    banner.load(GADRequest())
+    banner.load(Request())
   }
 
   private func hideBanner() {

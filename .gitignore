@@ -5,3 +5,6 @@ Cargo.lock
 android/.gradle/
 android/build/
 android/local.properties
+.tauri/
+ios/.build/
+ios/Package.resolved
