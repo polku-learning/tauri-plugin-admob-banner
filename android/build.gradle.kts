@@ -44,4 +44,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     // Tauri Android runtime
     implementation(project(":tauri-android"))
+    // Unit testing
+    testImplementation("junit:junit:4.13.2")
 }

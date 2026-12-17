@@ -18,6 +18,7 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.MobileAds
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
 
 @InvokeArg
@@ -85,10 +86,8 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
 
     @Command
     fun privacy_options_required(invoke: Invoke) {
-        // UMP 4.0.0 changed the privacy options API significantly.
-        // Always return false (not required) as a safe default; callers
-        // can always call show_privacy_options if they want to offer it.
-        invoke.resolve(JSObject().put("value", false))
+        val required = isPrivacyOptionsRequired(consentInformation)
+        invoke.resolve(JSObject().put("value", required))
     }
 
     @Command
@@ -98,8 +97,38 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
             invoke.resolve()
             return
         }
-        UserMessagingPlatform.showPrivacyOptionsForm(activity) { _ ->
-            invoke.resolve()
+        UserMessagingPlatform.showPrivacyOptionsForm(activity) { formError ->
+            handlePrivacyOptionsDismissed(
+                info = info,
+                formError = formError,
+                onHideBanner = ::hideBanner,
+                onResolve = { invoke.resolve() },
+                onReject = { message -> invoke.reject(message) }
+            )
+        }
+    }
+
+    companion object {
+        internal fun isPrivacyOptionsRequired(info: ConsentInformation?): Boolean {
+            return info?.privacyOptionsRequirementStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+        }
+
+        internal fun handlePrivacyOptionsDismissed(
+            info: ConsentInformation,
+            formError: FormError?,
+            onHideBanner: () -> Unit,
+            onResolve: () -> Unit,
+            onReject: (String) -> Unit
+        ) {
+            if (!info.canRequestAds()) {
+                onHideBanner()
+            }
+            if (formError != null) {
+                onReject("Privacy options form error (${formError.errorCode}): ${formError.message}")
+            } else {
+                onResolve()
+            }
         }
     }
 
