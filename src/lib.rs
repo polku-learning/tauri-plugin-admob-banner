@@ -10,7 +10,7 @@
 //!
 //! ## Usage
 //!
-//! ```rust,no_run
+//! ```rust,ignore
 //! tauri::Builder::default()
 //!     .plugin(tauri_plugin_admob_banner::init())
 //!     .run(tauri::generate_context!())
@@ -20,6 +20,7 @@
 mod error;
 #[cfg(mobile)]
 mod mobile;
+mod models;
 
 pub use error::{Error, Result};
 
@@ -36,6 +37,7 @@ use tauri::Manager;
 pub const BANNER_HEIGHT_EVENT: &str = "admob-banner-height";
 
 /// Sanitize a reported banner height so non-finite or negative values collapse to `0.0`.
+#[cfg_attr(not(mobile), allow(dead_code))]
 pub(crate) fn sanitize_banner_height(height: f64) -> f64 {
     if height.is_finite() && height > 0.0 {
         height
@@ -178,7 +180,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_banner_height;
+    use super::*;
 
     #[test]
     fn sanitize_banner_height_accepts_positive_finite_values() {
@@ -193,5 +195,49 @@ mod tests {
         assert_eq!(sanitize_banner_height(f64::NAN), 0.0);
         assert_eq!(sanitize_banner_height(f64::INFINITY), 0.0);
         assert_eq!(sanitize_banner_height(f64::NEG_INFINITY), 0.0);
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn plugin_initializes_on_desktop() {
+        let app = tauri::test::mock_builder()
+            .plugin(init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("plugin should build with mock app");
+        let _handle = app.handle();
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn desktop_commands_return_unsupported() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        tauri::async_runtime::block_on(async move {
+            assert!(matches!(
+                initialize(handle.clone(), None).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                show_banner(handle.clone(), "ca-app-pub-test/123".into()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                hide_banner(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                can_request_ads(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                privacy_options_required(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                show_privacy_options(handle).await,
+                Err(Error::Unsupported)
+            ));
+        });
     }
 }

@@ -1,3 +1,4 @@
+use crate::models::ShowBannerArgs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -19,14 +20,6 @@ tauri::ios_plugin_binding!(init_plugin_admob_banner);
 /// Mobile plugin handle — wraps the native `AdmobBannerPlugin`
 /// (Kotlin on Android, Swift on iOS).
 pub struct AdmobBanner<R: Runtime>(pub PluginHandle<R>);
-
-/// Arguments for the `show_banner` native command.
-/// Field names must match the native arg classes (camelCase).
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ShowBannerArgs {
-    ad_unit_id: String,
-}
 
 #[derive(Serialize)]
 struct RegisterListenerArgs {
