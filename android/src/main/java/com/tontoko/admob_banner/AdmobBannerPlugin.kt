@@ -19,6 +19,7 @@ import com.google.android.gms.ads.MobileAds
 import com.google.android.ump.ConsentForm
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -121,10 +122,8 @@ class AdmobBannerPlugin internal constructor(
 
     @Command
     fun privacy_options_required(invoke: Invoke) {
-        // UMP 4.0.0 changed the privacy options API significantly.
-        // Always return false (not required) as a safe default; callers
-        // can always call show_privacy_options if they want to offer it.
-        invoke.resolve(JSObject().put("value", false))
+        val required = isPrivacyOptionsRequired(consentInformation)
+        invoke.resolve(JSObject().put("value", required))
     }
 
     @Command
@@ -134,9 +133,15 @@ class AdmobBannerPlugin internal constructor(
             invoke.resolve()
             return
         }
-        privacyOptionsFormShower(activity) { _ ->
+        privacyOptionsFormShower(activity) { formError ->
             initializeMobileAdsIfConsented(info)
-            invoke.resolve()
+            handlePrivacyOptionsDismissed(
+                info = info,
+                formError = formError,
+                onHideBanner = ::hideBanner,
+                onResolve = { invoke.resolve() },
+                onReject = { message -> invoke.reject(message) },
+            )
         }
     }
 
@@ -160,11 +165,6 @@ class AdmobBannerPlugin internal constructor(
         )
         params.gravity = android.view.Gravity.BOTTOM
 
-        // Keep the banner above the system navigation bar. On targetSdk 35+
-        // edge-to-edge is enforced and android:id/content spans the full
-        // screen, so a plain Gravity.BOTTOM overlay would sit behind the
-        // gesture/3-button bar. Pre-35 the inset arrives as 0 (the window is
-        // already inset), so this is a no-op there.
         ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() or
@@ -182,9 +182,6 @@ class AdmobBannerPlugin internal constructor(
         rootView.addView(view, params)
         adView = view
 
-        // Insets are dispatched on attach, but the banner may be added after
-        // the initial dispatch (consent flow completes asynchronously), so
-        // re-request explicitly.
         ViewCompat.requestApplyInsets(view)
 
         view.loadAd(AdRequest.Builder().build())
@@ -202,5 +199,27 @@ class AdmobBannerPlugin internal constructor(
     companion object {
         internal const val CONSENT_REQUIRED_ERROR =
             "UMP consent not yet obtained; call show_privacy_options first"
+
+        internal fun isPrivacyOptionsRequired(info: ConsentInformation?): Boolean {
+            return info?.privacyOptionsRequirementStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+        }
+
+        internal fun handlePrivacyOptionsDismissed(
+            info: ConsentInformation,
+            formError: FormError?,
+            onHideBanner: () -> Unit,
+            onResolve: () -> Unit,
+            onReject: (String) -> Unit,
+        ) {
+            if (!info.canRequestAds()) {
+                onHideBanner()
+            }
+            if (formError != null) {
+                onReject("Privacy options form error (${formError.errorCode}): ${formError.message}")
+            } else {
+                onResolve()
+            }
+        }
     }
 }
