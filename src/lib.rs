@@ -31,6 +31,19 @@ use tauri::{plugin::TauriPlugin, Runtime};
 #[cfg(mobile)]
 use tauri::Manager;
 
+/// Event emitted to the frontend whenever the banner height changes (show, rotation, hide).
+/// Payload is the logical height in dp/pt (`f64`), or `0.0` when hidden.
+pub const BANNER_HEIGHT_EVENT: &str = "admob-banner-height";
+
+/// Sanitize a reported banner height so non-finite or negative values collapse to `0.0`.
+pub(crate) fn sanitize_banner_height(height: f64) -> f64 {
+    if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        0.0
+    }
+}
+
 /// Initialize the Google Mobile Ads SDK and run the UMP consent flow.
 /// Returns `true` if ads can be requested after consent.
 #[tauri::command]
@@ -51,11 +64,12 @@ async fn initialize<R: Runtime>(
 }
 
 /// Show a banner ad at the bottom of the screen.
+/// Returns the logical banner height in dp/pt (CSS pixels).
 #[tauri::command]
 async fn show_banner<R: Runtime>(
     app: tauri::AppHandle<R>,
     ad_unit_id: String,
-) -> std::result::Result<(), Error> {
+) -> std::result::Result<f64, Error> {
     #[cfg(mobile)]
     {
         let admob = app.state::<AdmobBanner<R>>();
@@ -160,4 +174,24 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             Ok(())
         })
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_banner_height;
+
+    #[test]
+    fn sanitize_banner_height_accepts_positive_finite_values() {
+        assert_eq!(sanitize_banner_height(50.0), 50.0);
+        assert_eq!(sanitize_banner_height(64.5), 64.5);
+    }
+
+    #[test]
+    fn sanitize_banner_height_clamps_non_positive_and_non_finite_to_zero() {
+        assert_eq!(sanitize_banner_height(0.0), 0.0);
+        assert_eq!(sanitize_banner_height(-10.0), 0.0);
+        assert_eq!(sanitize_banner_height(f64::NAN), 0.0);
+        assert_eq!(sanitize_banner_height(f64::INFINITY), 0.0);
+        assert_eq!(sanitize_banner_height(f64::NEG_INFINITY), 0.0);
+    }
 }

@@ -1,7 +1,11 @@
 package com.tontoko.admob_banner
 
 import android.app.Activity
+import android.content.res.Configuration
+import android.os.Build
+import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -26,102 +30,218 @@ class ShowBannerArgs {
 }
 
 @TauriPlugin
-class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
+class AdmobBannerPlugin(private val activity: Activity) : Plugin(activity) {
 
+    // All mutable plugin state is confined to the Activity UI thread.
     private var adView: AdView? = null
+    private var currentAdUnitId: String? = null
+    private var currentBannerWidthDp: Int = 0
     private var consentInformation: ConsentInformation? = null
 
     @Command
     fun initialize(invoke: Invoke) {
-        val params = ConsentRequestParameters.Builder()
-            .setTagForUnderAgeOfConsent(false)
-            .build()
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) {
+                invoke.resolve(JSObject().put("can_request_ads", false))
+                return@runOnUiThread
+            }
 
-        val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
-        consentInformation = consentInfo
+            val params = ConsentRequestParameters.Builder()
+                .setTagForUnderAgeOfConsent(false)
+                .build()
 
-        consentInfo.requestConsentInfoUpdate(
-            activity,
-            params,
-            {
-                if (consentInfo.isConsentFormAvailable) {
-                    UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { _ ->
+            val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
+            consentInformation = consentInfo
+
+            consentInfo.requestConsentInfoUpdate(
+                activity,
+                params,
+                {
+                    activity.runOnUiThread {
+                        if (consentInfo.isConsentFormAvailable && !activity.isFinishing && !activity.isDestroyed) {
+                            UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { _ ->
+                                invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
+                            }
+                        } else {
+                            invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
+                        }
+                    }
+                },
+                { _ ->
+                    activity.runOnUiThread {
                         invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
                     }
-                } else {
-                    invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
                 }
-            },
-            { _ ->
-                invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
-            }
-        )
+            )
 
-        MobileAds.initialize(activity) { _ -> }
+            MobileAds.initialize(activity) { _ -> }
+        }
     }
 
     @Command
     fun show_banner(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(ShowBannerArgs::class.java)
-            showBanner(args.adUnitId)
-            invoke.resolve()
+        val args = try {
+            invoke.parseArgs(ShowBannerArgs::class.java)
         } catch (e: Exception) {
             invoke.reject("Failed to show banner: ${e.message}")
+            return
+        }
+
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) {
+                invoke.reject("Failed to show banner: activity is finishing or destroyed")
+                return@runOnUiThread
+            }
+            try {
+                val heightDp = showBanner(args.adUnitId)
+                invoke.resolve(JSObject().put("height", heightDp))
+            } catch (e: Exception) {
+                invoke.reject("Failed to show banner: ${e.message}")
+            }
         }
     }
 
     @Command
     fun hide_banner(invoke: Invoke) {
-        hideBanner()
-        invoke.resolve()
+        activity.runOnUiThread {
+            hideBanner(emitEvent = true)
+            invoke.resolve()
+        }
     }
 
     @Command
     fun can_request_ads(invoke: Invoke) {
-        val can = consentInformation?.canRequestAds() ?: true
-        invoke.resolve(JSObject().put("value", can))
+        activity.runOnUiThread {
+            val can = consentInformation?.canRequestAds() ?: false
+            invoke.resolve(JSObject().put("value", can))
+        }
     }
 
     @Command
     fun privacy_options_required(invoke: Invoke) {
-        // UMP 4.0.0 changed the privacy options API significantly.
-        // Always return false (not required) as a safe default; callers
-        // can always call show_privacy_options if they want to offer it.
-        invoke.resolve(JSObject().put("value", false))
+        activity.runOnUiThread {
+            val info = consentInformation ?: UserMessagingPlatform.getConsentInformation(activity)
+            val required = info.privacyOptionsRequirementStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+            invoke.resolve(JSObject().put("value", required))
+        }
     }
 
     @Command
     fun show_privacy_options(invoke: Invoke) {
-        val info = consentInformation
-        if (info == null) {
-            invoke.resolve()
-            return
-        }
-        UserMessagingPlatform.showPrivacyOptionsForm(activity) { _ ->
-            invoke.resolve()
+        activity.runOnUiThread {
+            val info = consentInformation
+            if (info == null || activity.isFinishing || activity.isDestroyed) {
+                invoke.resolve()
+                return@runOnUiThread
+            }
+            UserMessagingPlatform.showPrivacyOptionsForm(activity) { _ ->
+                invoke.resolve()
+            }
         }
     }
 
-    @Synchronized
-    private fun showBanner(adUnitId: String) {
-        hideBanner()
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onPause() {
+        super.onPause()
+        activity.runOnUiThread {
+            adView?.pause()
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onResume() {
+        super.onResume()
+        activity.runOnUiThread {
+            adView?.resume()
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onDestroy() {
+        super.onDestroy()
+        activity.runOnUiThread {
+            hideBanner(emitEvent = false)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        activity.runOnUiThread {
+            val adUnitId = currentAdUnitId ?: return@runOnUiThread
+            if (adView == null || activity.isFinishing || activity.isDestroyed) {
+                return@runOnUiThread
+            }
+            val rootView = activity.findViewById<FrameLayout>(android.R.id.content) ?: return@runOnUiThread
+            // Wait for the window layout and insets to settle after rotation before recomputing width.
+            rootView.post {
+                if (adView == null || currentAdUnitId != adUnitId || activity.isFinishing || activity.isDestroyed) {
+                    return@post
+                }
+                val newWidthDp = computeSafeAdWidthDp(rootView)
+                if (newWidthDp != currentBannerWidthDp) {
+                    showBanner(adUnitId)
+                }
+            }
+        }
+    }
+
+    private fun computeSafeAdWidthDp(rootView: ViewGroup): Int {
+        val density = activity.resources.displayMetrics.density.coerceAtLeast(1f)
+        val totalWidthPx = if (rootView.width > 0) {
+            rootView.width
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.windowManager.currentWindowMetrics.bounds.width()
+        } else {
+            activity.resources.displayMetrics.widthPixels
+        }
+
+        val horizontalInsetPx = ViewCompat.getRootWindowInsets(rootView)?.let { insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or
+                    WindowInsetsCompat.Type.displayCutout()
+            )
+            bars.left + bars.right
+        } ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insets = activity.windowManager.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(
+                    WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout()
+                )
+            insets.left + insets.right
+        } else {
+            0
+        }
+
+        val safeWidthPx = (totalWidthPx - horizontalInsetPx).coerceAtLeast(1)
+        return (safeWidthPx / density).toInt().coerceAtLeast(1)
+    }
+
+    private fun showBanner(adUnitId: String): Double {
+        hideBanner(emitEvent = false)
+
+        val rootView = activity.findViewById<FrameLayout>(android.R.id.content)
+            ?: throw IllegalStateException("Root content view not available")
+
+        val adWidthDp = computeSafeAdWidthDp(rootView)
+        val adSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(activity, adWidthDp)
+        val density = activity.resources.displayMetrics.density.coerceAtLeast(1f)
+        val heightDp = if (adSize.height > 0) {
+            adSize.height.toDouble()
+        } else {
+            adSize.getHeightInPixels(activity).toDouble() / density
+        }
 
         val view = AdView(activity)
-        view.setAdSize(AdSize.BANNER)
+        view.setAdSize(adSize)
         view.adUnitId = adUnitId
 
         val params = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        params.gravity = android.view.Gravity.BOTTOM
+        params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
 
-        // Keep the banner above the system navigation bar. On targetSdk 35+
-        // edge-to-edge is enforced and android:id/content spans the full
-        // screen, so a plain Gravity.BOTTOM overlay would sit behind the
-        // gesture/3-button bar. Pre-35 the inset arrives as 0 (the window is
-        // already inset), so this is a no-op there.
+        // Keep the banner above the system navigation bar and clear of display cutouts.
         ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() or
@@ -135,9 +255,10 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
             insets
         }
 
-        val rootView = activity.findViewById<FrameLayout>(android.R.id.content)
         rootView.addView(view, params)
         adView = view
+        currentAdUnitId = adUnitId
+        currentBannerWidthDp = adWidthDp
 
         // Insets are dispatched on attach, but the banner may be added after
         // the initial dispatch (consent flow completes asynchronously), so
@@ -145,14 +266,24 @@ class AdmobBannerPlugin(private val activity: Activity): Plugin(activity) {
         ViewCompat.requestApplyInsets(view)
 
         view.loadAd(AdRequest.Builder().build())
+        emitBannerHeight(heightDp)
+        return heightDp
     }
 
-    @Synchronized
-    private fun hideBanner() {
+    private fun hideBanner(emitEvent: Boolean = true) {
         adView?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             adView = null
         }
+        currentAdUnitId = null
+        currentBannerWidthDp = 0
+        if (emitEvent) {
+            emitBannerHeight(0.0)
+        }
+    }
+
+    private fun emitBannerHeight(heightDp: Double) {
+        trigger("banner_height_changed", JSObject().put("height", heightDp))
     }
 }
