@@ -1,6 +1,11 @@
 package com.tontoko.admob_banner
 
 import android.app.Activity
+import android.content.Context
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import android.widget.FrameLayout
 import app.tauri.plugin.Invoke
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -377,5 +382,49 @@ class AdmobBannerPluginTest {
             "Privacy options form error (3): Form unavailable",
             JSONObject(errRecorder.rejectedData!!).getString("message"),
         )
+    }
+
+    @Test
+    fun initializeMobileAds_runsOnceOnBackgroundExecutorWithApplicationContextAfterConsent() {
+        val appContext = mock(Context::class.java)
+        `when`(activity.applicationContext).thenReturn(appContext)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val callerThreadId = Thread.currentThread().id
+            val initThreadId = AtomicReference<Long?>(null)
+            val receivedContext = AtomicReference<Context?>(null)
+            val count = AtomicInteger(0)
+            val latch = CountDownLatch(1)
+
+            val consentInfo = FakeConsentInformation(canRequest = true, formAvailable = false)
+            val plugin = AdmobBannerPlugin(
+                activity = activity,
+                consentInformationProvider = { consentInfo },
+                consentFormLoader = { _, _ -> },
+                privacyOptionsFormShower = { _, _ -> },
+                mobileAdsInitializer = { ctx ->
+                    initThreadId.set(Thread.currentThread().id)
+                    receivedContext.set(ctx)
+                    count.incrementAndGet()
+                    latch.countDown()
+                },
+                adViewFactory = { adView },
+                backgroundExecutor = executor,
+                backgroundRunner = { task -> executor.execute(task) },
+            )
+
+            plugin.initialize(InvokeRecorder().create("initialize"))
+            consentInfo.onSuccess!!.onConsentInfoUpdateSuccess()
+            plugin.initializeMobileAdsIfConsented(consentInfo)
+
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            Thread.sleep(50)
+            assertNotNull(initThreadId.get())
+            assertTrue(initThreadId.get() != callerThreadId)
+            assertTrue(receivedContext.get() === appContext)
+            assertEquals(1, count.get())
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }
