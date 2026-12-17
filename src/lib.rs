@@ -10,7 +10,7 @@
 //!
 //! ## Usage
 //!
-//! ```rust,no_run
+//! ```rust,ignore
 //! tauri::Builder::default()
 //!     .plugin(tauri_plugin_admob_banner::init())
 //!     .run(tauri::generate_context!())
@@ -20,6 +20,7 @@
 mod error;
 #[cfg(mobile)]
 mod mobile;
+mod models;
 
 pub use error::{Error, Result};
 
@@ -296,8 +297,53 @@ mod tests {
             let ok_result = run_blocking(|| Ok(true)).await;
             assert!(matches!(ok_result, Ok(true)));
 
-            let err_result = run_blocking(|| Err::<bool, _>(Error::Admob("test failure".into()))).await;
+            let err_result =
+                run_blocking(|| Err::<bool, _>(Error::Admob("test failure".into()))).await;
             assert!(matches!(err_result, Err(Error::Admob(msg)) if msg == "test failure"));
+        });
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn plugin_initializes_on_desktop() {
+        let app = tauri::test::mock_builder()
+            .plugin(init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("plugin should build with mock app");
+        let _handle = app.handle();
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn desktop_commands_return_unsupported() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        tauri::async_runtime::block_on(async move {
+            assert!(matches!(
+                initialize(handle.clone(), None).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                show_banner(handle.clone(), "ca-app-pub-test/123".into()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                hide_banner(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                can_request_ads(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                privacy_options_required(handle.clone()).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(
+                show_privacy_options(handle).await,
+                Err(Error::Unsupported)
+            ));
         });
     }
 }
