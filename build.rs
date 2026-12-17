@@ -93,11 +93,10 @@ mod ios_build {
                 configuration,
                 "-sdk",
                 sdk,
-                "-arch",
-                arch,
                 "-derivedDataPath",
             ])
             .arg(&derived_data_path)
+            .arg(format!("ARCHS={arch}"))
             .arg("ONLY_ACTIVE_ARCH=NO")
             .current_dir(&ios_dir)
             .env_remove("SDKROOT")
