@@ -386,7 +386,7 @@ class AdmobBannerPlugin internal constructor(
             rootView: ViewGroup,
         ): BannerDimensions {
             val adWidthDp = computeSafeAdWidthDp(activity, rootView)
-            val adSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(activity, adWidthDp)
+            val adSize = AdSize.getLargeAnchoredAdaptiveBannerAdSize(activity, adWidthDp)
             val density = activity.resources.displayMetrics.density.coerceAtLeast(1f)
             val heightDp = if (adSize.height > 0) {
                 adSize.height.toDouble()
