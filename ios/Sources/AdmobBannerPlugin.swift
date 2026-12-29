@@ -11,6 +11,20 @@ struct ShowBannerArgs: Decodable {
   let adUnitId: String
 }
 
+/// JSONEncoder payloads avoid Tauri's JSObject `jsonRepresentation` path,
+/// which SIGSEGVs on this iOS Release Channel IPC.
+private struct CanRequestAdsInitResponse: Encodable {
+  let can_request_ads: Bool
+}
+
+private struct BoolValueResponse: Encodable {
+  let value: Bool
+}
+
+private struct BannerHeightPayload: Encodable {
+  let height: Double
+}
+
 /// iOS implementation of the AdMob banner plugin. Mirrors the Android
 /// (Kotlin) `AdmobBannerPlugin` command for command with UMP consent gating,
 /// anchored adaptive safe-area sizing, and logical banner height reporting.
@@ -76,7 +90,7 @@ class AdmobBannerPlugin: Plugin {
       consentInformation.requestConsentInfoUpdate(with: parameters) { [weak self] _ in
         DispatchQueue.main.async {
           guard let self else {
-            invoke.resolve(["can_request_ads": false])
+            invoke.resolve(CanRequestAdsInitResponse(can_request_ads: false))
             return
           }
           if consentInformation.formStatus == .available,
@@ -85,12 +99,16 @@ class AdmobBannerPlugin: Plugin {
             ConsentForm.loadAndPresentIfRequired(from: viewController) { [weak self] _ in
               DispatchQueue.main.async {
                 self?.startMobileAdsIfConsented()
-                invoke.resolve(["can_request_ads": consentInformation.canRequestAds])
+                invoke.resolve(
+                  CanRequestAdsInitResponse(can_request_ads: consentInformation.canRequestAds)
+                )
               }
             }
           } else {
             self.startMobileAdsIfConsented()
-            invoke.resolve(["can_request_ads": consentInformation.canRequestAds])
+            invoke.resolve(
+              CanRequestAdsInitResponse(can_request_ads: consentInformation.canRequestAds)
+            )
           }
         }
       }
@@ -121,7 +139,7 @@ class AdmobBannerPlugin: Plugin {
       }
       self.startMobileAdsIfConsented()
       let height = self.showBanner(adUnitId: args.adUnitId, in: container)
-      invoke.resolve(["height": height])
+      invoke.resolve(BannerHeightPayload(height: height))
     }
   }
 
@@ -135,7 +153,7 @@ class AdmobBannerPlugin: Plugin {
   @objc public func can_request_ads(_ invoke: Invoke) throws {
     DispatchQueue.main.async { [weak self] in
       let canRequest = (self?.hasInitialized == true) && ConsentInformation.shared.canRequestAds
-      invoke.resolve(["value": canRequest])
+      invoke.resolve(BoolValueResponse(value: canRequest))
     }
   }
 
@@ -144,7 +162,7 @@ class AdmobBannerPlugin: Plugin {
       let required =
         (self?.hasInitialized == true)
         && ConsentInformation.shared.privacyOptionsRequirementStatus == .required
-      invoke.resolve(["value": required])
+      invoke.resolve(BoolValueResponse(value: required))
     }
   }
 
@@ -226,7 +244,7 @@ class AdmobBannerPlugin: Plugin {
   }
 
   private func emitBannerHeight(_ height: Double) {
-    trigger("banner_height_changed", data: ["height": height])
+    try? trigger("banner_height_changed", data: BannerHeightPayload(height: height))
   }
 
   @objc private func orientationDidChange() {

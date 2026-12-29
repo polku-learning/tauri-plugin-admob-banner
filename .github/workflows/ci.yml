@@ -100,12 +100,32 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build iOS Rust target and Swift package
+      - name: Build iOS Rust target and Swift package (Debug)
         run: |
           set -o pipefail
-          if ! cargo build --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build.log; then
-            msg=$(tail -n 40 /tmp/ios-build.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=iOS build failed::$msg"
+          if ! cargo build --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build-debug.log; then
+            msg=$(tail -n 40 /tmp/ios-build-debug.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS Debug build failed::$msg"
+            exit 1
+          fi
+
+      - name: Build iOS Rust target and Swift package (Release) and verify init symbol
+        run: |
+          set -o pipefail
+          if ! cargo build --release --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build-release.log; then
+            msg=$(tail -n 40 /tmp/ios-build-release.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS Release build failed::$msg"
+            exit 1
+          fi
+          lib_path=$(ls -t target/aarch64-apple-ios/release/build/tauri-plugin-admob-banner-*/out/derivedData-tauri-plugin-admob-banner/Build/Products/Release-iphoneos/libtauri-plugin-admob-banner.a | head -n 1)
+          if [ -z "$lib_path" ] || [ ! -f "$lib_path" ]; then
+            echo "::error title=iOS Release archive missing::libtauri-plugin-admob-banner.a not found"
+            exit 1
+          fi
+          echo "Checking exported symbols in $lib_path"
+          if ! nm "$lib_path" | grep -E " T _init_plugin_admob_banner$"; then
+            echo "::error title=Missing global init symbol::_init_plugin_admob_banner is not exported as a global text symbol in $lib_path"
+            nm "$lib_path" | grep init_plugin_admob_banner || true
             exit 1
           fi
 
