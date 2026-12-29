@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
@@ -284,16 +285,7 @@ class AdmobBannerPlugin internal constructor(
         params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
 
         ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.navigationBars() or
-                    WindowInsetsCompat.Type.displayCutout()
-            )
-            v.updateLayoutParams<FrameLayout.LayoutParams> {
-                leftMargin = bars.left
-                rightMargin = bars.right
-                bottomMargin = bars.bottom
-            }
-            insets
+            applyBannerWindowInsets(v, insets)
         }
 
         rootView.addView(view, params)
@@ -328,6 +320,29 @@ class AdmobBannerPlugin internal constructor(
     companion object {
         internal const val CONSENT_REQUIRED_ERROR =
             "UMP consent not yet obtained; call show_privacy_options first"
+
+        internal fun applyBannerWindowInsets(
+            view: View,
+            insets: WindowInsetsCompat,
+        ): WindowInsetsCompat {
+            val currentParams = view.layoutParams as? FrameLayout.LayoutParams ?: return insets
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or
+                    WindowInsetsCompat.Type.displayCutout()
+            )
+            if (
+                currentParams.leftMargin != bars.left ||
+                currentParams.rightMargin != bars.right ||
+                currentParams.bottomMargin != bars.bottom
+            ) {
+                view.updateLayoutParams<FrameLayout.LayoutParams> {
+                    leftMargin = bars.left
+                    rightMargin = bars.right
+                    bottomMargin = bars.bottom
+                }
+            }
+            return insets
+        }
 
         internal fun isPrivacyOptionsRequired(info: ConsentInformation?): Boolean {
             return info?.privacyOptionsRequirementStatus ==
