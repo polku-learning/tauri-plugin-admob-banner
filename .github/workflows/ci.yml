@@ -35,6 +35,7 @@ jobs:
               - 'Cargo.toml'
               - 'build.rs'
               - 'src/**'
+              - '.github/workflows/ci.yml'
 
   linux:
     name: Linux (Rust, Clippy & Android)
@@ -106,6 +107,33 @@ jobs:
           if ! cargo build --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build.log; then
             msg=$(tail -n 40 /tmp/ios-build.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=iOS build failed::$msg"
+            exit 1
+          fi
+
+      - name: Run iOS Swift unit tests
+        working-directory: ios
+        run: |
+          set -o pipefail
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for device in devices:
+                  if device.get("isAvailable") and "iPhone" in device.get("name", ""):
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Using iOS Simulator UDID: ${SIM_ID}"
+          if ! env -u SDKROOT xcodebuild test \
+            -scheme tauri-plugin-admob-banner \
+            -destination "platform=iOS Simulator,id=${SIM_ID}" \
+            -derivedDataPath /tmp/ios-tests-derived-data \
+            2>&1 | tee /tmp/ios-test.log; then
+            msg=$(tail -n 40 /tmp/ios-test.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS Swift tests failed::$msg"
             exit 1
           fi
 
