@@ -117,7 +117,7 @@ jobs:
             echo "::error title=iOS Release build failed::$msg"
             exit 1
           fi
-          lib_path=$(ls -t target/aarch64-apple-ios/release/build/tauri-plugin-admob-banner-*/out/derivedData-tauri-plugin-admob-banner/Build/Products/Release-iphoneos/libtauri-plugin-admob-banner.a | head -n 1)
+          lib_path=$(find target/aarch64-apple-ios/release/build -path '*/Release-iphoneos/libtauri-plugin-admob-banner.a' -type f -print0 | xargs -0 ls -t 2>/dev/null | head -n 1 || true)
           if [ -z "$lib_path" ] || [ ! -f "$lib_path" ]; then
             echo "::error title=iOS Release archive missing::libtauri-plugin-admob-banner.a not found"
             exit 1
