@@ -2,6 +2,8 @@ package com.tontoko.admob_banner
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.Resources
+import android.util.DisplayMetrics
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -446,6 +448,29 @@ class AdmobBannerPluginTest {
         } finally {
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun safeWidthUsesActualPositiveDisplayDensityAndSharedHeightConversion() {
+        val resources = mock(Resources::class.java)
+        val metrics = DisplayMetrics()
+        `when`(activity.resources).thenReturn(resources)
+        `when`(resources.displayMetrics).thenReturn(metrics)
+        `when`(rootView.width).thenReturn(270)
+
+        metrics.density = 0.75f
+        assertEquals(360, AdmobBannerPlugin.computeSafeAdWidthDp(activity, rootView))
+        assertEquals(60.0, AdmobBannerPlugin.logicalPixels(45, metrics.density), 1e-6)
+
+        metrics.density = 1.0f
+        assertEquals(270, AdmobBannerPlugin.computeSafeAdWidthDp(activity, rootView))
+        metrics.density = 2.0f
+        assertEquals(135, AdmobBannerPlugin.computeSafeAdWidthDp(activity, rootView))
+        assertEquals(60.0, AdmobBannerPlugin.logicalPixels(120, metrics.density), 1e-6)
+
+        // Zero is not a usable platform density, unlike a real ldpi density.
+        metrics.density = 0.0f
+        assertEquals(270, AdmobBannerPlugin.computeSafeAdWidthDp(activity, rootView))
     }
 
     private fun mockWindowInsets(

@@ -381,8 +381,11 @@ class AdmobBannerPlugin internal constructor(
             }
         }
 
+        internal fun logicalPixels(physicalPixels: Int, density: Float): Double =
+            physicalPixels.toDouble() / (density.takeIf { it > 0f } ?: 1f)
+
         internal fun computeSafeAdWidthDp(activity: Activity, rootView: ViewGroup): Int {
-            val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+            val density = activity.resources.displayMetrics.density
             val totalWidthPx = if (rootView.width > 0) {
                 rootView.width
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -408,7 +411,7 @@ class AdmobBannerPlugin internal constructor(
             }
 
             val safeWidthPx = (totalWidthPx - horizontalInsetPx).coerceAtLeast(1)
-            return (safeWidthPx / density).toInt().coerceAtLeast(1)
+            return logicalPixels(safeWidthPx, density).toInt().coerceAtLeast(1)
         }
 
         internal fun resolveAnchoredAdaptiveBannerDimensions(
@@ -417,11 +420,11 @@ class AdmobBannerPlugin internal constructor(
         ): BannerDimensions {
             val adWidthDp = computeSafeAdWidthDp(activity, rootView)
             val adSize = AdSize.getLargeAnchoredAdaptiveBannerAdSize(activity, adWidthDp)
-            val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+            val density = activity.resources.displayMetrics.density
             val heightDp = if (adSize.height > 0) {
                 adSize.height.toDouble()
             } else {
-                adSize.getHeightInPixels(activity).toDouble() / density
+                logicalPixels(adSize.getHeightInPixels(activity), density)
             }
             return BannerDimensions(widthDp = adWidthDp, adSize = adSize, heightDp = heightDp)
         }
