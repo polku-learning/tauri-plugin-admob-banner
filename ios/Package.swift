@@ -52,6 +52,22 @@ let package = Package(
         )
       ],
       path: "Sources"
+    ),
+    .testTarget(
+      name: "AdmobBannerPluginTests",
+      dependencies: [
+        "tauri-plugin-admob-banner",
+        .byName(name: "Tauri"),
+        .product(
+          name: "GoogleMobileAds",
+          package: "swift-package-manager-google-mobile-ads"
+        ),
+        .product(
+          name: "GoogleUserMessagingPlatform",
+          package: "swift-package-manager-google-user-messaging-platform"
+        ),
+      ],
+      path: "Tests/AdmobBannerPluginTests"
     )
   ]
 )

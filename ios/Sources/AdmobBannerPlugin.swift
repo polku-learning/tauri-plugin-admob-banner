@@ -44,21 +44,95 @@ private struct BoolValueResponse: Encodable {
   let value: Bool
 }
 
-private struct BannerHeightPayload: Encodable {
+struct BannerHeightPayload: Encodable {
   let height: Double
+}
+
+/// Internal seam over `UserMessagingPlatform.ConsentInformation` for isolated unit testing.
+protocol ConsentInformationProviding: AnyObject {
+  var canRequestAds: Bool { get }
+  var formStatus: FormStatus { get }
+  var privacyOptionsRequirementStatus: PrivacyOptionsRequirementStatus { get }
+  func requestConsentInfoUpdate(
+    with parameters: RequestParameters,
+    completionHandler: @escaping (Error?) -> Void
+  )
+}
+
+private final class LiveConsentInformation: ConsentInformationProviding {
+  private let base: ConsentInformation
+
+  init(_ base: ConsentInformation = .shared) {
+    self.base = base
+  }
+
+  var canRequestAds: Bool { base.canRequestAds }
+  var formStatus: FormStatus { base.formStatus }
+  var privacyOptionsRequirementStatus: PrivacyOptionsRequirementStatus {
+    base.privacyOptionsRequirementStatus
+  }
+
+  func requestConsentInfoUpdate(
+    with parameters: RequestParameters,
+    completionHandler: @escaping (Error?) -> Void
+  ) {
+    base.requestConsentInfoUpdate(with: parameters, completionHandler: completionHandler)
+  }
+}
+
+/// Internal seam over `GoogleMobileAds.BannerView` for isolated unit testing.
+protocol AdBannerView: AnyObject {
+  var view: UIView { get }
+  var adUnitID: String? { get set }
+  var rootViewController: UIViewController? { get set }
+  func loadAd()
+}
+
+private final class LiveAdBannerView: AdBannerView {
+  private let bannerView: BannerView
+
+  init(adSize: AdSize) {
+    self.bannerView = BannerView(adSize: adSize)
+  }
+
+  var view: UIView { bannerView }
+
+  var adUnitID: String? {
+    get { bannerView.adUnitID }
+    set { bannerView.adUnitID = newValue }
+  }
+
+  var rootViewController: UIViewController? {
+    get { bannerView.rootViewController }
+    set { bannerView.rootViewController = newValue }
+  }
+
+  func loadAd() {
+    bannerView.load(Request())
+  }
 }
 
 /// iOS implementation of the AdMob banner plugin. Mirrors the Android
 /// (Kotlin) `AdmobBannerPlugin` command for command with UMP consent gating,
 /// anchored adaptive safe-area sizing, and logical banner height reporting.
 class AdmobBannerPlugin: Plugin {
-  private static let consentRequiredError =
+  static let consentRequiredError =
     "UMP consent not yet obtained; call show_privacy_options first"
+
+  private let consentInformation: ConsentInformationProviding
+  private let consentFormPresenter: (UIViewController, @escaping (Error?) -> Void) -> Void
+  private let privacyOptionsPresenter: (UIViewController, @escaping (Error?) -> Void) -> Void
+  private let mobileAdsStarter: () -> Void
+  private let bannerFactory: (CGFloat) -> (banner: AdBannerView, height: Double)
+  private let presentingViewControllerProvider: (() -> UIViewController?)?
+  private let containerViewProvider: (() -> UIView?)?
+  private let mainQueueRunner: (@escaping () -> Void) -> Void
+  private let eventEmitter: ((String, BannerHeightPayload) -> Void)?
 
   /// Layout-aware container pinned to the host view's safe area.
   private var bannerContainer: BannerContainerView?
   /// The live banner view, if any. A new `show_banner` replaces it.
-  private var bannerView: BannerView?
+  private var bannerView: AdBannerView?
   /// Ad unit of the current banner, kept so a layout width change can
   /// rebuild the banner (the adaptive size depends on the safe-area width).
   private var currentAdUnitId: String?
@@ -74,6 +148,54 @@ class AdmobBannerPlugin: Plugin {
   /// Weak on purpose: the WebView is owned by the Tauri runtime.
   private weak var webView: WKWebView?
 
+  override convenience init() {
+    self.init(
+      consentInformation: LiveConsentInformation(),
+      consentFormPresenter: { viewController, completion in
+        ConsentForm.loadAndPresentIfRequired(from: viewController, completionHandler: completion)
+      },
+      privacyOptionsPresenter: { viewController, completion in
+        ConsentForm.presentPrivacyOptionsForm(from: viewController, completionHandler: completion)
+      },
+      mobileAdsStarter: {
+        MobileAds.shared.start { _ in }
+      },
+      bannerFactory: { width in
+        let adSize = largeAnchoredAdaptiveBanner(width: width)
+        return (LiveAdBannerView(adSize: adSize), Double(adSize.size.height))
+      },
+      presentingViewControllerProvider: nil,
+      containerViewProvider: nil,
+      mainQueueRunner: { block in
+        DispatchQueue.main.async(execute: block)
+      },
+      eventEmitter: nil
+    )
+  }
+
+  init(
+    consentInformation: ConsentInformationProviding,
+    consentFormPresenter: @escaping (UIViewController, @escaping (Error?) -> Void) -> Void,
+    privacyOptionsPresenter: @escaping (UIViewController, @escaping (Error?) -> Void) -> Void,
+    mobileAdsStarter: @escaping () -> Void,
+    bannerFactory: @escaping (CGFloat) -> (banner: AdBannerView, height: Double),
+    presentingViewControllerProvider: (() -> UIViewController?)? = nil,
+    containerViewProvider: (() -> UIView?)? = nil,
+    mainQueueRunner: @escaping (@escaping () -> Void) -> Void = { $0() },
+    eventEmitter: ((String, BannerHeightPayload) -> Void)? = nil
+  ) {
+    self.consentInformation = consentInformation
+    self.consentFormPresenter = consentFormPresenter
+    self.privacyOptionsPresenter = privacyOptionsPresenter
+    self.mobileAdsStarter = mobileAdsStarter
+    self.bannerFactory = bannerFactory
+    self.presentingViewControllerProvider = presentingViewControllerProvider
+    self.containerViewProvider = containerViewProvider
+    self.mainQueueRunner = mainQueueRunner
+    self.eventEmitter = eventEmitter
+    super.init()
+  }
+
   /// Called by the Tauri plugin manager when the WebView is created;
   /// captures the WebView as a fallback anchor for the banner container.
   @objc public override func load(webview: WKWebView) {
@@ -81,16 +203,17 @@ class AdmobBannerPlugin: Plugin {
   }
 
   private func startMobileAdsIfConsented() {
-    if ConsentInformation.shared.canRequestAds && !isMobileAdsStarted {
+    if consentInformation.canRequestAds && !isMobileAdsStarted {
       isMobileAdsStarted = true
-      MobileAds.shared.start { _ in }
+      mobileAdsStarter()
     }
   }
 
   // MARK: - Commands
 
   @objc public func initialize(_ invoke: Invoke) throws {
-    DispatchQueue.main.async { [weak self] in
+    let mainQueueRunner = self.mainQueueRunner
+    mainQueueRunner { [weak self] in
       guard let self else {
         invoke.reject("plugin deallocated")
         return
@@ -100,9 +223,9 @@ class AdmobBannerPlugin: Plugin {
       let parameters = RequestParameters()
       parameters.isTaggedForUnderAgeOfConsent = false
 
-      let consentInformation = ConsentInformation.shared
+      let consentInformation = self.consentInformation
       consentInformation.requestConsentInfoUpdate(with: parameters) { [weak self] updateError in
-        DispatchQueue.main.async {
+        mainQueueRunner {
           guard let self else {
             invoke.resolve(CanRequestAdsInitResponse(can_request_ads: false))
             return
@@ -120,8 +243,8 @@ class AdmobBannerPlugin: Plugin {
           if consentInformation.formStatus == .available,
             let viewController = self.presentingViewController()
           {
-            ConsentForm.loadAndPresentIfRequired(from: viewController) { [weak self] _ in
-              DispatchQueue.main.async {
+            self.consentFormPresenter(viewController) { [weak self] _ in
+              mainQueueRunner {
                 self?.startMobileAdsIfConsented()
                 invoke.resolve(
                   CanRequestAdsInitResponse(can_request_ads: consentInformation.canRequestAds)
@@ -148,7 +271,7 @@ class AdmobBannerPlugin: Plugin {
       return
     }
 
-    DispatchQueue.main.async { [weak self] in
+    mainQueueRunner { [weak self] in
       guard let self else {
         invoke.reject("plugin deallocated")
         return
@@ -157,7 +280,7 @@ class AdmobBannerPlugin: Plugin {
         invoke.reject("AdMob not initialized; call initialize() first")
         return
       }
-      guard ConsentInformation.shared.canRequestAds else {
+      guard self.consentInformation.canRequestAds else {
         invoke.reject(Self.consentRequiredError)
         return
       }
@@ -171,38 +294,41 @@ class AdmobBannerPlugin: Plugin {
   }
 
   @objc public func hide_banner(_ invoke: Invoke) throws {
-    DispatchQueue.main.async { [weak self] in
+    mainQueueRunner { [weak self] in
       self?.hideBanner(emitEvent: true)
       invoke.resolve()
     }
   }
 
   @objc public func can_request_ads(_ invoke: Invoke) throws {
-    DispatchQueue.main.async { [weak self] in
-      let canRequest = (self?.hasInitialized == true) && ConsentInformation.shared.canRequestAds
+    mainQueueRunner { [weak self] in
+      let canRequest =
+        (self?.hasInitialized == true) && (self?.consentInformation.canRequestAds == true)
       invoke.resolve(BoolValueResponse(value: canRequest))
     }
   }
 
   @objc public func privacy_options_required(_ invoke: Invoke) throws {
-    DispatchQueue.main.async { [weak self] in
+    mainQueueRunner { [weak self] in
       let required =
         (self?.hasInitialized == true)
-        && ConsentInformation.shared.privacyOptionsRequirementStatus == .required
+        && self?.consentInformation.privacyOptionsRequirementStatus == .required
       invoke.resolve(BoolValueResponse(value: required))
     }
   }
 
   @objc public func show_privacy_options(_ invoke: Invoke) throws {
-    DispatchQueue.main.async { [weak self] in
+    let mainQueueRunner = self.mainQueueRunner
+    mainQueueRunner { [weak self] in
       guard let self, self.hasInitialized, let viewController = self.presentingViewController()
       else {
         invoke.resolve()
         return
       }
-      ConsentForm.presentPrivacyOptionsForm(from: viewController) { [weak self] formError in
-        DispatchQueue.main.async {
-          if !ConsentInformation.shared.canRequestAds {
+      let consentInformation = self.consentInformation
+      self.privacyOptionsPresenter(viewController) { [weak self] formError in
+        mainQueueRunner {
+          if !consentInformation.canRequestAds {
             self?.hideBanner(emitEvent: true)
           } else {
             self?.startMobileAdsIfConsented()
@@ -239,7 +365,7 @@ class AdmobBannerPlugin: Plugin {
     in hostView: UIView,
     widthOverride: CGFloat? = nil
   ) -> Double {
-    guard hasInitialized && ConsentInformation.shared.canRequestAds else {
+    guard hasInitialized && consentInformation.canRequestAds else {
       hideBanner(emitEvent: true)
       return 0.0
     }
@@ -249,8 +375,7 @@ class AdmobBannerPlugin: Plugin {
 
     let width = widthOverride.flatMap { $0 > 0 ? $0 : nil } ?? safeAreaWidth(in: hostView)
     currentBannerWidth = width
-    let adSize = largeAnchoredAdaptiveBanner(width: width)
-    let height = Double(adSize.size.height)
+    let (banner, height) = bannerFactory(width)
 
     let container = BannerContainerView()
     container.translatesAutoresizingMaskIntoConstraints = false
@@ -261,26 +386,26 @@ class AdmobBannerPlugin: Plugin {
     }
     hostView.addSubview(container)
 
-    let banner = BannerView(adSize: adSize)
     banner.adUnitID = adUnitId
     banner.rootViewController = presentingViewController()
-    banner.translatesAutoresizingMaskIntoConstraints = false
-    container.addSubview(banner)
+    let bannerView = banner.view
+    bannerView.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(bannerView)
 
     NSLayoutConstraint.activate([
       container.leadingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.trailingAnchor),
       container.bottomAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.bottomAnchor),
-      banner.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-      banner.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-      banner.topAnchor.constraint(equalTo: container.topAnchor),
-      banner.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-      banner.heightAnchor.constraint(equalToConstant: adSize.size.height),
+      bannerView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      bannerView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      bannerView.topAnchor.constraint(equalTo: container.topAnchor),
+      bannerView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+      bannerView.heightAnchor.constraint(equalToConstant: CGFloat(height)),
     ])
     bannerContainer = container
-    bannerView = banner
+    self.bannerView = banner
 
-    banner.load(Request())
+    banner.loadAd()
     emitBannerHeight(height)
     return height
   }
@@ -289,7 +414,7 @@ class AdmobBannerPlugin: Plugin {
     pendingResizeWorkItem?.cancel()
     pendingResizeWorkItem = nil
     bannerContainer?.onLayoutWidthChange = nil
-    bannerView?.removeFromSuperview()
+    bannerView?.view.removeFromSuperview()
     bannerView = nil
     bannerContainer?.removeFromSuperview()
     bannerContainer = nil
@@ -301,7 +426,12 @@ class AdmobBannerPlugin: Plugin {
   }
 
   private func emitBannerHeight(_ height: Double) {
-    try? trigger("banner_height_changed", data: BannerHeightPayload(height: height))
+    let payload = BannerHeightPayload(height: height)
+    if let eventEmitter {
+      eventEmitter("banner_height_changed", payload)
+    } else {
+      try? trigger("banner_height_changed", data: payload)
+    }
   }
 
   private func handleBannerContainerWidthChange(
@@ -340,6 +470,9 @@ class AdmobBannerPlugin: Plugin {
   // MARK: - View lookup
 
   private func presentingViewController() -> UIViewController? {
+    if let presentingViewControllerProvider {
+      return presentingViewControllerProvider()
+    }
     if let viewController = manager.viewController {
       return viewController
     }
@@ -347,6 +480,9 @@ class AdmobBannerPlugin: Plugin {
   }
 
   private func containerView() -> UIView? {
+    if let containerViewProvider {
+      return containerViewProvider()
+    }
     if let view = manager.viewController?.view {
       return view
     }
