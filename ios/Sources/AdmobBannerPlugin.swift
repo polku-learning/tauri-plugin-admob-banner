@@ -73,10 +73,20 @@ class AdmobBannerPlugin: Plugin {
       parameters.isTaggedForUnderAgeOfConsent = false
 
       let consentInformation = ConsentInformation.shared
-      consentInformation.requestConsentInfoUpdate(with: parameters) { [weak self] _ in
+      consentInformation.requestConsentInfoUpdate(with: parameters) { [weak self] updateError in
         DispatchQueue.main.async {
           guard let self else {
             invoke.resolve(["can_request_ads": false])
+            return
+          }
+          if let updateError {
+            let nsError = updateError as NSError
+            NSLog(
+              "%@",
+              "[AdmobBannerPlugin] Consent info update failed (\(nsError.code)): \(updateError.localizedDescription)"
+            )
+            self.startMobileAdsIfConsented()
+            invoke.resolve(["can_request_ads": consentInformation.canRequestAds])
             return
           }
           if consentInformation.formStatus == .available,
