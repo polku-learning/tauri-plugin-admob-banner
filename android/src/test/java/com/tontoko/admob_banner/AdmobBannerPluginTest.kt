@@ -2,7 +2,11 @@ package com.tontoko.admob_banner
 
 import android.app.Activity
 import android.content.Context
+import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
 import app.tauri.plugin.Invoke
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.google.android.gms.ads.AdRequest
@@ -18,12 +22,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.any
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
+import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import java.util.concurrent.CountDownLatch
@@ -440,5 +446,107 @@ class AdmobBannerPluginTest {
         } finally {
             executor.shutdownNow()
         }
+    }
+
+    private fun mockWindowInsets(
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ): WindowInsetsCompat {
+        val insets = mock(WindowInsetsCompat::class.java)
+        val mask = WindowInsetsCompat.Type.navigationBars() or
+            WindowInsetsCompat.Type.displayCutout()
+        `when`(insets.getInsets(mask)).thenReturn(Insets.of(left, top, right, bottom))
+        return insets
+    }
+
+    @Test
+    fun applyBannerWindowInsets_skipsLayoutParamsReassignmentWhenMarginsUnchanged() {
+        val view = mock(View::class.java)
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        `when`(view.layoutParams).thenReturn(params)
+
+        // Initial zero insets match default zero margins -> no layoutParams reassignment.
+        val zeroInsets = mockWindowInsets(left = 0, top = 0, right = 0, bottom = 0)
+        assertSame(zeroInsets, AdmobBannerPlugin.applyBannerWindowInsets(view, zeroInsets))
+        verify(view, never()).setLayoutParams(any())
+
+        // First non-zero inset dispatch applies margins and calls setLayoutParams once.
+        val firstInsets = mockWindowInsets(left = 12, top = 48, right = 16, bottom = 32)
+        assertSame(firstInsets, AdmobBannerPlugin.applyBannerWindowInsets(view, firstInsets))
+        assertEquals(12, params.leftMargin)
+        assertEquals(16, params.rightMargin)
+        assertEquals(32, params.bottomMargin)
+        verify(view, times(1)).setLayoutParams(params)
+
+        // Repeated identical inset dispatches do not trigger additional setLayoutParams calls.
+        val repeatedInsets = mockWindowInsets(left = 12, top = 48, right = 16, bottom = 32)
+        assertSame(repeatedInsets, AdmobBannerPlugin.applyBannerWindowInsets(view, repeatedInsets))
+        // Status-bar / top-only inset changes also do not affect bottom banner margins.
+        val topOnlyChangedInsets = mockWindowInsets(left = 12, top = 80, right = 16, bottom = 32)
+        assertSame(
+            topOnlyChangedInsets,
+            AdmobBannerPlugin.applyBannerWindowInsets(view, topOnlyChangedInsets),
+        )
+        verify(view, times(1)).setLayoutParams(params)
+    }
+
+    @Test
+    fun applyBannerWindowInsets_updatesLayoutParamsWhenAnyRelevantMarginChanges() {
+        val view = mock(View::class.java)
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            leftMargin = 10
+            rightMargin = 20
+            bottomMargin = 30
+        }
+        `when`(view.layoutParams).thenReturn(params)
+
+        val leftChanged = mockWindowInsets(left = 14, top = 0, right = 20, bottom = 30)
+        assertSame(leftChanged, AdmobBannerPlugin.applyBannerWindowInsets(view, leftChanged))
+        assertEquals(14, params.leftMargin)
+        assertEquals(20, params.rightMargin)
+        assertEquals(30, params.bottomMargin)
+        verify(view, times(1)).setLayoutParams(params)
+
+        val rightChanged = mockWindowInsets(left = 14, top = 0, right = 24, bottom = 30)
+        assertSame(rightChanged, AdmobBannerPlugin.applyBannerWindowInsets(view, rightChanged))
+        assertEquals(14, params.leftMargin)
+        assertEquals(24, params.rightMargin)
+        assertEquals(30, params.bottomMargin)
+        verify(view, times(2)).setLayoutParams(params)
+
+        val bottomChanged = mockWindowInsets(left = 14, top = 0, right = 24, bottom = 48)
+        assertSame(bottomChanged, AdmobBannerPlugin.applyBannerWindowInsets(view, bottomChanged))
+        assertEquals(14, params.leftMargin)
+        assertEquals(24, params.rightMargin)
+        assertEquals(48, params.bottomMargin)
+        verify(view, times(3)).setLayoutParams(params)
+    }
+
+    @Test
+    fun applyBannerWindowInsets_ignoresNullOrNonFrameLayoutParams() {
+        val insets = mockWindowInsets(left = 8, top = 24, right = 8, bottom = 36)
+
+        val viewWithNullParams = mock(View::class.java)
+        `when`(viewWithNullParams.layoutParams).thenReturn(null)
+        assertSame(insets, AdmobBannerPlugin.applyBannerWindowInsets(viewWithNullParams, insets))
+        verify(viewWithNullParams, never()).setLayoutParams(any())
+
+        val viewWithGenericParams = mock(View::class.java)
+        `when`(viewWithGenericParams.layoutParams).thenReturn(
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        )
+        assertSame(insets, AdmobBannerPlugin.applyBannerWindowInsets(viewWithGenericParams, insets))
+        verify(viewWithGenericParams, never()).setLayoutParams(any())
     }
 }
