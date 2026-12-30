@@ -41,6 +41,33 @@ mod ios_build {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    const ADMOB_FRAMEWORKS: &[&str] = &[
+        "GoogleMobileAds",
+        "UserMessagingPlatform",
+        "AdSupport",
+        "AudioToolbox",
+        "AVFoundation",
+        "CFNetwork",
+        "CoreGraphics",
+        "CoreMedia",
+        "CoreTelephony",
+        "CoreVideo",
+        "Foundation",
+        "JavaScriptCore",
+        "MarketplaceKit",
+        "MediaPlayer",
+        "MessageUI",
+        "MobileCoreServices",
+        "Network",
+        "QuartzCore",
+        "SafariServices",
+        "Security",
+        "StoreKit",
+        "SystemConfiguration",
+        "UIKit",
+        "WebKit",
+    ];
+
     pub fn build_ios_swift_package() {
         let manifest_dir = PathBuf::from(
             std::env::var("CARGO_MANIFEST_DIR").expect("missing CARGO_MANIFEST_DIR"),
@@ -108,30 +135,65 @@ mod ios_build {
             "xcodebuild failed to compile iOS Swift package `{pkg_name}`"
         );
 
+        let products_name = format!("{configuration}-{sdk}");
         let products_dir = derived_data_path
             .join("Build")
             .join("Products")
-            .join(format!("{configuration}-{sdk}"));
+            .join(&products_name);
 
-        // SwiftPM static library targets built via xcodebuild may emit a relocatable `.o`
-        // rather than `lib<name>.a`. Archive it into a static library if needed so Cargo
-        // can link it uniformly.
-        let static_lib = products_dir.join(format!("lib{pkg_name}.a"));
-        if !static_lib.exists() {
-            let obj_candidates = [
-                products_dir.join(format!("{pkg_name}.o")),
-                products_dir.join(format!("{}.o", pkg_name.replace('-', "_"))),
-            ];
-            if let Some(obj) = obj_candidates.iter().find(|p| p.exists()) {
-                let ar_status = Command::new("ar")
-                    .arg("rcs")
-                    .arg(&static_lib)
-                    .arg(obj)
-                    .status()
-                    .expect("failed to run ar");
-                assert!(ar_status.success(), "ar failed to archive {}", obj.display());
+        // Release xcodebuild merges the plugin into a relocatable `.o` and localizes
+        // `@_cdecl("init_plugin_admob_banner")`. Archive the unmerged `AdmobBannerPlugin.o`
+        // and dependency objects instead so `_init_plugin_admob_banner` stays exported as
+        // a global symbol in `lib<pkg_name>.a`.
+        let plugin_obj = derived_data_path
+            .join("Build")
+            .join("Intermediates.noindex")
+            .join(format!("{pkg_name}.build"))
+            .join(&products_name)
+            .join(format!("{pkg_name}.build"))
+            .join("Objects-normal")
+            .join(arch)
+            .join("AdmobBannerPlugin.o");
+        assert!(
+            plugin_obj.is_file(),
+            "AdMob plugin object file was not found at {}",
+            plugin_obj.display()
+        );
+
+        let mut objects = vec![plugin_obj];
+        for name in [
+            "Tauri.o",
+            "SwiftRs.o",
+            "GoogleMobileAdsTarget.o",
+            "UserMessagingPlatformTarget.o",
+        ] {
+            let path = products_dir.join(name);
+            if path.is_file() {
+                objects.push(path);
             }
         }
+
+        let static_lib = products_dir.join(format!("lib{pkg_name}.a"));
+        let tmp_lib = products_dir.join(format!("lib{pkg_name}.a.tmp"));
+        let _ = fs::remove_file(&tmp_lib);
+
+        let mut ar_cmd = Command::new("ar");
+        ar_cmd.arg("rcs").arg(&tmp_lib);
+        for object in &objects {
+            ar_cmd.arg(object);
+        }
+        let ar_status = ar_cmd.status().expect("failed to run ar");
+        assert!(
+            ar_status.success(),
+            "ar failed to archive {}",
+            static_lib.display()
+        );
+        fs::rename(&tmp_lib, &static_lib).unwrap_or_else(|err| {
+            panic!(
+                "failed to replace {} with rebuilt archive: {err}",
+                static_lib.display()
+            );
+        });
 
         println!("cargo:rustc-link-search=native={}", products_dir.display());
         println!("cargo:rustc-link-search=framework={}", products_dir.display());
@@ -139,9 +201,14 @@ mod ios_build {
         if pkg_frameworks.exists() {
             println!("cargo:rustc-link-search=framework={}", pkg_frameworks.display());
         }
-        if static_lib.exists() {
-            println!("cargo:rustc-link-lib=static={pkg_name}");
+        println!("cargo:rustc-link-lib=static={pkg_name}");
+        for framework in ADMOB_FRAMEWORKS {
+            println!("cargo:rustc-link-lib=framework={framework}");
         }
+        for lib in ["sqlite3", "z", "c++"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+        println!("cargo:ios_products_dir={}", products_dir.display());
     }
 
     fn copy_dir(src: &Path, dst: &Path, ignore: &[&str]) -> std::io::Result<()> {

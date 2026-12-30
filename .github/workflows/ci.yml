@@ -39,6 +39,7 @@ jobs:
               - 'Cargo.toml'
               - 'build.rs'
               - 'src/**'
+              - '.github/workflows/ci.yml'
 
   linux:
     name: Linux (Rust, Clippy & Android)
@@ -108,23 +109,74 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Build iOS Rust target and Swift package
+      - name: Build iOS Rust target and Swift package (Debug)
         run: |
           set -o pipefail
-          if ! cargo build --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build.log; then
-            msg=$(tail -n 40 /tmp/ios-build.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=iOS build failed::$msg"
+          if ! cargo build --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build-debug.log; then
+            msg=$(tail -n 40 /tmp/ios-build-debug.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS Debug build failed::$msg"
+            exit 1
+          fi
+
+      - name: Build iOS Rust target and Swift package (Release) and verify init symbol
+        run: |
+          set -o pipefail
+          if ! cargo build --release --target aarch64-apple-ios 2>&1 | tee /tmp/ios-build-release.log; then
+            msg=$(tail -n 40 /tmp/ios-build-release.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS Release build failed::$msg"
+            exit 1
+          fi
+          lib_path=$(find target/aarch64-apple-ios/release/build -path '*/Release-iphoneos/libtauri-plugin-admob-banner.a' -type f -print0 | xargs -0 ls -t 2>/dev/null | head -n 1 || true)
+          if [ -z "$lib_path" ] || [ ! -f "$lib_path" ]; then
+            echo "::error title=iOS Release archive missing::libtauri-plugin-admob-banner.a not found"
+            exit 1
+          fi
+          echo "Checking exported symbols in $lib_path"
+          if ! nm "$lib_path" | grep -E " T _init_plugin_admob_banner$"; then
+            echo "::error title=Missing global init symbol::_init_plugin_admob_banner is not exported as a global text symbol in $lib_path"
+            nm "$lib_path" | grep init_plugin_admob_banner || true
+            exit 1
+          fi
+
+      - name: Run iOS Swift unit tests
+        working-directory: ios
+        run: |
+          set -o pipefail
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for device in devices:
+                  if device.get("isAvailable") and "iPhone" in device.get("name", ""):
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Using iOS Simulator UDID: ${SIM_ID}"
+          if ! env -u SDKROOT xcodebuild test \
+            -scheme tauri-plugin-admob-banner \
+            -destination "platform=iOS Simulator,id=${SIM_ID}" \
+            -derivedDataPath /tmp/ios-tests-derived-data \
+            2>&1 | tee /tmp/ios-test.log; then
+            msg=$(tail -n 40 /tmp/ios-test.log | sed 's/%/%25/g; s/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS Swift tests failed::$msg"
             exit 1
           fi
 
   ci-gate:
     name: CI Gate
-    needs: [linux, ios]
+    needs: [changes, linux, ios]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Verify required CI jobs
         run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Changes detection job did not succeed: ${{ needs.changes.result }}"
+            exit 1
+          fi
           if [ "${{ needs.linux.result }}" != "success" ]; then
             echo "Linux job did not succeed: ${{ needs.linux.result }}"
             exit 1
@@ -133,4 +185,13 @@ jobs:
             echo "iOS job failed or was cancelled: ${{ needs.ios.result }}"
             exit 1
           fi
-          echo "All applicable CI gates passed (linux=${{ needs.linux.result }}, ios=${{ needs.ios.result }})."
+          if [ "${{ needs.changes.outputs.ios }}" != "true" ] && [ "${{ needs.changes.outputs.ios }}" != "false" ]; then
+            echo "iOS applicability was not explicitly determined"
+            exit 1
+          fi
+          if [ "${{ needs.ios.result }}" == "skipped" ] &&
+            { [ "${{ needs.changes.outputs.ios }}" == "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; }; then
+            echo "iOS job was skipped even though iOS validation was required"
+            exit 1
+          fi
+          echo "All applicable CI gates passed (changes=${{ needs.changes.result }}, linux=${{ needs.linux.result }}, ios=${{ needs.ios.result }})."
