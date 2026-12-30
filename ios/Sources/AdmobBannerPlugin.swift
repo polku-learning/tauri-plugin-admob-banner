@@ -25,6 +25,29 @@ private struct BannerHeightPayload: Encodable {
   let height: Double
 }
 
+/// Layout-aware container that hosts the AdMob `BannerView` and notifies the
+/// plugin whenever UIKit updates its laid-out width (e.g., device rotation,
+/// iPad Split View, Slide Over, or Stage Manager resizes).
+private final class BannerContainerView: UIView {
+  var onLayoutWidthChange: ((CGFloat) -> Void)?
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    notifyLayoutWidth()
+  }
+
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    notifyLayoutWidth()
+  }
+
+  private func notifyLayoutWidth() {
+    let width = bounds.width
+    guard width > 0 else { return }
+    onLayoutWidthChange?(width)
+  }
+}
+
 /// iOS implementation of the AdMob banner plugin. Mirrors the Android
 /// (Kotlin) `AdmobBannerPlugin` command for command with UMP consent gating,
 /// anchored adaptive safe-area sizing, and logical banner height reporting.
@@ -32,11 +55,17 @@ class AdmobBannerPlugin: Plugin {
   private static let consentRequiredError =
     "UMP consent not yet obtained; call show_privacy_options first"
 
+  /// Layout-aware container pinned to the host view's safe area.
+  private var bannerContainer: BannerContainerView?
   /// The live banner view, if any. A new `show_banner` replaces it.
   private var bannerView: BannerView?
-  /// Ad unit of the current banner, kept so an orientation change can
+  /// Ad unit of the current banner, kept so a layout width change can
   /// rebuild the banner (the adaptive size depends on the safe-area width).
   private var currentAdUnitId: String?
+  /// The safe-area width (in points) used to size the active banner.
+  private var currentBannerWidth: CGFloat = 0
+  /// Coalesced main-queue work item for handling container width changes.
+  private var pendingResizeWorkItem: DispatchWorkItem?
   /// Tracks whether `initialize` has been called on this plugin instance.
   private var hasInitialized = false
   /// Ensures `MobileAds.shared.start` is invoked at most once and only after consent.
@@ -45,25 +74,10 @@ class AdmobBannerPlugin: Plugin {
   /// Weak on purpose: the WebView is owned by the Tauri runtime.
   private weak var webView: WKWebView?
 
-  deinit {
-    NotificationCenter.default.removeObserver(self)
-  }
-
   /// Called by the Tauri plugin manager when the WebView is created;
   /// captures the WebView as a fallback anchor for the banner container.
   @objc public override func load(webview: WKWebView) {
     self.webView = webview
-    NotificationCenter.default.removeObserver(
-      self,
-      name: UIDevice.orientationDidChangeNotification,
-      object: nil
-    )
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(orientationDidChange),
-      name: UIDevice.orientationDidChangeNotification,
-      object: nil
-    )
   }
 
   private func startMobileAdsIfConsented() {
@@ -87,10 +101,22 @@ class AdmobBannerPlugin: Plugin {
       parameters.isTaggedForUnderAgeOfConsent = false
 
       let consentInformation = ConsentInformation.shared
-      consentInformation.requestConsentInfoUpdate(with: parameters) { [weak self] _ in
+      consentInformation.requestConsentInfoUpdate(with: parameters) { [weak self] updateError in
         DispatchQueue.main.async {
           guard let self else {
             invoke.resolve(CanRequestAdsInitResponse(can_request_ads: false))
+            return
+          }
+          if let updateError {
+            let nsError = updateError as NSError
+            NSLog(
+              "%@",
+              "[AdmobBannerPlugin] Consent info update failed (\(nsError.code)): \(updateError.localizedDescription)"
+            )
+            self.startMobileAdsIfConsented()
+            invoke.resolve(
+              CanRequestAdsInitResponse(can_request_ads: consentInformation.canRequestAds)
+            )
             return
           }
           if consentInformation.formStatus == .available,
@@ -133,12 +159,11 @@ class AdmobBannerPlugin: Plugin {
         invoke.reject(Self.consentRequiredError)
         return
       }
-      guard let container = self.containerView() else {
+      guard let hostView = self.containerView() else {
         invoke.reject("Failed to show banner: no view available to attach the banner")
         return
       }
-      self.startMobileAdsIfConsented()
-      let height = self.showBanner(adUnitId: args.adUnitId, in: container)
+      let height = self.showBanner(adUnitId: args.adUnitId, in: hostView)
       invoke.resolve(BannerHeightPayload(height: height))
     }
   }
@@ -207,13 +232,32 @@ class AdmobBannerPlugin: Plugin {
   }
 
   @discardableResult
-  private func showBanner(adUnitId: String, in container: UIView) -> Double {
+  private func showBanner(
+    adUnitId: String,
+    in hostView: UIView,
+    widthOverride: CGFloat? = nil
+  ) -> Double {
+    guard hasInitialized && ConsentInformation.shared.canRequestAds else {
+      hideBanner(emitEvent: true)
+      return 0.0
+    }
+    startMobileAdsIfConsented()
     hideBanner(emitEvent: false)
     currentAdUnitId = adUnitId
 
-    let width = safeAreaWidth(in: container)
+    let width = widthOverride.flatMap { $0 > 0 ? $0 : nil } ?? safeAreaWidth(in: hostView)
+    currentBannerWidth = width
     let adSize = largeAnchoredAdaptiveBanner(width: width)
     let height = Double(adSize.size.height)
+
+    let container = BannerContainerView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.backgroundColor = .clear
+    container.onLayoutWidthChange = { [weak self, weak container] layoutWidth in
+      guard let self, let container else { return }
+      self.handleBannerContainerWidthChange(layoutWidth, for: container)
+    }
+    hostView.addSubview(container)
 
     let banner = BannerView(adSize: adSize)
     banner.adUnitID = adUnitId
@@ -222,11 +266,16 @@ class AdmobBannerPlugin: Plugin {
     container.addSubview(banner)
 
     NSLayoutConstraint.activate([
-      banner.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor),
-      banner.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor),
-      banner.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor),
+      container.leadingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.leadingAnchor),
+      container.trailingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.trailingAnchor),
+      container.bottomAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.bottomAnchor),
+      banner.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      banner.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      banner.topAnchor.constraint(equalTo: container.topAnchor),
+      banner.bottomAnchor.constraint(equalTo: container.bottomAnchor),
       banner.heightAnchor.constraint(equalToConstant: adSize.size.height),
     ])
+    bannerContainer = container
     bannerView = banner
 
     banner.load(Request())
@@ -235,9 +284,15 @@ class AdmobBannerPlugin: Plugin {
   }
 
   private func hideBanner(emitEvent: Bool = true) {
+    pendingResizeWorkItem?.cancel()
+    pendingResizeWorkItem = nil
+    bannerContainer?.onLayoutWidthChange = nil
     bannerView?.removeFromSuperview()
     bannerView = nil
+    bannerContainer?.removeFromSuperview()
+    bannerContainer = nil
     currentAdUnitId = nil
+    currentBannerWidth = 0
     if emitEvent {
       emitBannerHeight(0.0)
     }
@@ -247,20 +302,37 @@ class AdmobBannerPlugin: Plugin {
     try? trigger("banner_height_changed", data: BannerHeightPayload(height: height))
   }
 
-  @objc private func orientationDidChange() {
-    DispatchQueue.main.async { [weak self] in
-      guard let self,
-        let banner = self.bannerView,
+  private func handleBannerContainerWidthChange(
+    _ width: CGFloat,
+    for container: BannerContainerView
+  ) {
+    guard width > 0, bannerContainer === container else { return }
+    if abs(currentBannerWidth - width) <= 1 {
+      pendingResizeWorkItem?.cancel()
+      pendingResizeWorkItem = nil
+      return
+    }
+
+    pendingResizeWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self, weak container] in
+      guard let self else { return }
+      self.pendingResizeWorkItem = nil
+      guard let container,
+        self.bannerContainer === container,
+        self.bannerView != nil,
         let adUnitId = self.currentAdUnitId,
-        let container = banner.superview
+        let hostView = container.superview
       else {
         return
       }
-      let width = self.safeAreaWidth(in: container)
-      if abs(banner.adSize.size.width - width) > 1 {
-        self.showBanner(adUnitId: adUnitId, in: container)
+      let settledWidth = container.bounds.width
+      guard settledWidth > 0, abs(self.currentBannerWidth - settledWidth) > 1 else {
+        return
       }
+      self.showBanner(adUnitId: adUnitId, in: hostView, widthOverride: settledWidth)
     }
+    pendingResizeWorkItem = workItem
+    DispatchQueue.main.async(execute: workItem)
   }
 
   // MARK: - View lookup
