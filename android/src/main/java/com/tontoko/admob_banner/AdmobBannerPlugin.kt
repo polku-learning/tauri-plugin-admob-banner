@@ -184,10 +184,16 @@ class AdmobBannerPlugin internal constructor(
                 invoke.reject("Failed to show banner: ${e.message}")
                 return@uiThreadRunner
             }
+            val previousBanner = activeBanner
             try {
                 val heightDp = showBanner(args.adUnitId)
                 invoke.resolve(JSObject().put("height", heightDp))
             } catch (e: Exception) {
+                // Replacement may already have removed the published banner or attached a partial one.
+                // Only reconcile when ownership changed; a preflight failure keeps the current banner.
+                if (activeBanner !== previousBanner) {
+                    hideBanner(emitEvent = true)
+                }
                 invoke.reject("Failed to show banner: ${e.message}")
             }
         }
