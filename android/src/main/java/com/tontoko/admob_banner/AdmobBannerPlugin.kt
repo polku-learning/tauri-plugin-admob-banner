@@ -2,7 +2,6 @@ package com.tontoko.admob_banner
 
 import android.app.Activity
 import android.content.Context
-import android.content.res.Configuration
 import android.os.Build
 import android.view.Gravity
 import android.view.View
@@ -38,7 +37,6 @@ class ShowBannerArgs {
 }
 
 internal data class BannerDimensions(
-    val widthDp: Int,
     val adSize: AdSize,
     val heightDp: Double,
 )
@@ -57,9 +55,10 @@ class AdmobBannerPlugin internal constructor(
         backgroundExecutor?.execute(task) ?: task()
     },
     private val uiThreadRunner: (() -> Unit) -> Unit = { block -> block() },
-    private val bannerDimensionsResolver: (Activity, ViewGroup) -> BannerDimensions = { act, root ->
-        resolveAnchoredAdaptiveBannerDimensions(act, root)
+    private val bannerDimensionsResolver: (Activity, Int) -> BannerDimensions = { act, widthDp ->
+        resolveAnchoredAdaptiveBannerDimensions(act, widthDp)
     },
+    private val bannerHeightSink: ((Double) -> Unit)? = null,
 ) : Plugin(activity) {
 
     constructor(activity: Activity) : this(
@@ -89,7 +88,7 @@ class AdmobBannerPlugin internal constructor(
             }
         },
         uiThreadRunner = { block -> activity.runOnUiThread(block) },
-        bannerDimensionsResolver = { act, root -> resolveAnchoredAdaptiveBannerDimensions(act, root) },
+        bannerDimensionsResolver = { act, widthDp -> resolveAnchoredAdaptiveBannerDimensions(act, widthDp) },
     )
 
     // All mutable UI/banner state is confined to uiThreadRunner (Activity UI thread in production).
@@ -99,7 +98,10 @@ class AdmobBannerPlugin internal constructor(
         var view: AdView,
         val adUnitId: String,
         var widthDp: Int,
-    )
+    ) {
+        var layoutListener: View.OnLayoutChangeListener? = null
+        var pendingResize: Runnable? = null
+    }
 
     private var activeBanner: ActiveBanner? = null
     private var consentInformation: ConsentInformation? = null
@@ -263,21 +265,6 @@ class AdmobBannerPlugin internal constructor(
         backgroundExecutor?.shutdown()
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        uiThreadRunner {
-            val banner = activeBanner ?: return@uiThreadRunner
-            if (activity.isFinishing || activity.isDestroyed) return@uiThreadRunner
-            banner.root.post {
-                if (activeBanner !== banner || activity.isFinishing || activity.isDestroyed) return@post
-                val next = bannerDimensionsResolver(activity, banner.root)
-                if (next.widthDp != banner.widthDp) {
-                    showBanner(banner.adUnitId)
-                }
-            }
-        }
-    }
-
     private fun showBanner(adUnitId: String): Double {
         val consentInfo = consentInformation
             ?: throw IllegalStateException("AdMob not initialized; call initialize() first")
@@ -291,29 +278,36 @@ class AdmobBannerPlugin internal constructor(
         val rootView = activity.findViewById<FrameLayout>(android.R.id.content)
             ?: throw IllegalStateException("Root content view not available")
 
-        val dimensions = bannerDimensionsResolver(activity, rootView)
+        val bars = currentSafeInsets(activity, rootView)
+        val widthDp = computeSafeAdWidthDp(activity, rootView, bars)
+        val dimensions = bannerDimensionsResolver(activity, widthDp)
         val container = bannerContainerFactory(activity)
         val view = attachAdView(container, adUnitId, dimensions)
 
         // The frame spans the safe rectangle; center the ad only inside it.
         // Applying asymmetric margins to a centered AdView in the entire root
         // shifts the ad by the wrong distance.
-        val bars = currentSafeInsets(activity, rootView)
-        val params = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply {
+        val params = FrameLayout.LayoutParams(0, 0).apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
             gravity = Gravity.BOTTOM
             leftMargin = bars.left
             rightMargin = bars.right
             bottomMargin = bars.bottom
         }
 
-        val banner = ActiveBanner(rootView, container, view, adUnitId, dimensions.widthDp)
+        val banner = ActiveBanner(rootView, container, view, adUnitId, widthDp)
         activeBanner = banner
         ViewCompat.setOnApplyWindowInsetsListener(container) { v, insets ->
             applyBannerWindowInsets(v, insets)
         }
+        // The container's laid-out width already excludes its safe margins.
+        // This is the single resize entry for rotations, insets, and window resizes.
+        val listener = View.OnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            scheduleResize(banner, right - left)
+        }
+        banner.layoutListener = listener
+        container.addOnLayoutChangeListener(listener)
 
         rootView.addView(container, params)
         ViewCompat.requestApplyInsets(container)
@@ -327,20 +321,61 @@ class AdmobBannerPlugin internal constructor(
         val view = adViewFactory(activity)
         view.setAdSize(dimensions.adSize)
         view.adUnitId = adUnitId
-        val params = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply {
+        val params = FrameLayout.LayoutParams(0, 0).apply {
+            width = ViewGroup.LayoutParams.WRAP_CONTENT
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
             gravity = Gravity.CENTER_HORIZONTAL
         }
         container.addView(view, params)
         return view
     }
 
+    private fun cancelResize(banner: ActiveBanner) {
+        banner.pendingResize?.let { banner.container.removeCallbacks(it) }
+        banner.pendingResize = null
+    }
+
+    private fun scheduleResize(banner: ActiveBanner, widthPx: Int) {
+        if (activeBanner !== banner || widthPx <= 0) return
+        val density = activity.resources.displayMetrics.density
+        cancelResize(banner)
+        if (safeWidthDp(widthPx, density) == banner.widthDp) return
+
+        // Coalesce intermediate layout passes. The runnable identity also
+        // prevents superseded work from reloading an ad after hide/replacement.
+        val resize = object : Runnable {
+            override fun run() {
+                if (activeBanner !== banner || banner.pendingResize !== this) return
+                banner.pendingResize = null
+                val settledWidth = banner.container.width
+                if (settledWidth <= 0) return
+                val nextWidthDp = safeWidthDp(settledWidth, activity.resources.displayMetrics.density)
+                if (nextWidthDp == banner.widthDp) return
+                if (activity.isFinishing || activity.isDestroyed || consentInformation?.canRequestAds() != true) {
+                    hideBanner(emitEvent = true)
+                    return
+                }
+                val dimensions = bannerDimensionsResolver(activity, nextWidthDp)
+                val previous = banner.view
+                banner.container.removeView(previous)
+                previous.destroy()
+                val next = attachAdView(banner.container, banner.adUnitId, dimensions)
+                banner.view = next
+                banner.widthDp = nextWidthDp
+                next.loadAd(AdRequest.Builder().build())
+                emitBannerHeight(dimensions.heightDp)
+            }
+        }
+        banner.pendingResize = resize
+        banner.container.post(resize)
+    }
+
     private fun hideBanner(emitEvent: Boolean = true) {
         val banner = activeBanner
         activeBanner = null
         if (banner != null) {
+            cancelResize(banner)
+            banner.layoutListener?.let { banner.container.removeOnLayoutChangeListener(it) }
             ViewCompat.setOnApplyWindowInsetsListener(banner.container, null)
             banner.container.removeView(banner.view)
             banner.root.removeView(banner.container)
@@ -352,7 +387,11 @@ class AdmobBannerPlugin internal constructor(
     }
 
     private fun emitBannerHeight(heightDp: Double) {
-        trigger("banner_height_changed", JSObject().put("height", heightDp))
+        if (bannerHeightSink != null) {
+            bannerHeightSink(heightDp)
+        } else {
+            trigger("banner_height_changed", JSObject().put("height", heightDp))
+        }
     }
 
     companion object {
@@ -407,7 +446,14 @@ class AdmobBannerPlugin internal constructor(
         internal fun logicalPixels(physicalPixels: Int, density: Float): Double =
             physicalPixels.toDouble() / (density.takeIf { it > 0f } ?: 1f)
 
-        internal fun computeSafeAdWidthDp(activity: Activity, rootView: ViewGroup): Int {
+        private fun safeWidthDp(widthPx: Int, density: Float): Int =
+            logicalPixels(widthPx.coerceAtLeast(1), density).toInt().coerceAtLeast(1)
+
+        internal fun computeSafeAdWidthDp(
+            activity: Activity,
+            rootView: ViewGroup,
+            bars: Insets = currentSafeInsets(activity, rootView),
+        ): Int {
             val density = activity.resources.displayMetrics.density
             val totalWidthPx = if (rootView.width > 0) {
                 rootView.width
@@ -417,9 +463,7 @@ class AdmobBannerPlugin internal constructor(
                 activity.resources.displayMetrics.widthPixels
             }
 
-            val bars = currentSafeInsets(activity, rootView)
-            val safeWidthPx = (totalWidthPx - bars.left - bars.right).coerceAtLeast(1)
-            return logicalPixels(safeWidthPx, density).toInt().coerceAtLeast(1)
+            return safeWidthDp(totalWidthPx - bars.left - bars.right, density)
         }
 
         private fun currentSafeInsets(activity: Activity, rootView: ViewGroup): Insets =
@@ -437,17 +481,16 @@ class AdmobBannerPlugin internal constructor(
 
         internal fun resolveAnchoredAdaptiveBannerDimensions(
             activity: Activity,
-            rootView: ViewGroup,
+            widthDp: Int,
         ): BannerDimensions {
-            val adWidthDp = computeSafeAdWidthDp(activity, rootView)
-            val adSize = AdSize.getLargeAnchoredAdaptiveBannerAdSize(activity, adWidthDp)
+            val adSize = AdSize.getLargeAnchoredAdaptiveBannerAdSize(activity, widthDp)
             val density = activity.resources.displayMetrics.density
             val heightDp = if (adSize.height > 0) {
                 adSize.height.toDouble()
             } else {
                 logicalPixels(adSize.getHeightInPixels(activity), density)
             }
-            return BannerDimensions(widthDp = adWidthDp, adSize = adSize, heightDp = heightDp)
+            return BannerDimensions(adSize = adSize, heightDp = heightDp)
         }
     }
 }
