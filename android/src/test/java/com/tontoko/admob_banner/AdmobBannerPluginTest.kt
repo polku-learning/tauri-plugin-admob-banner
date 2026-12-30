@@ -462,6 +462,10 @@ class AdmobBannerPluginTest {
         assertEquals(360, AdmobBannerPlugin.computeSafeAdWidthDp(activity, rootView))
         assertEquals(60.0, AdmobBannerPlugin.logicalPixels(45, metrics.density), 1e-6)
 
+        `when`(rootView.width).thenReturn(280)
+        metrics.density = 0.875f
+        assertEquals(320, AdmobBannerPlugin.computeSafeAdWidthDp(activity, rootView))
+        `when`(rootView.width).thenReturn(270)
         metrics.density = 1.0f
         assertEquals(270, AdmobBannerPlugin.computeSafeAdWidthDp(activity, rootView))
         metrics.density = 2.0f

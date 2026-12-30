@@ -185,8 +185,13 @@ jobs:
             echo "iOS job failed or was cancelled: ${{ needs.ios.result }}"
             exit 1
           fi
-          if [ "${{ needs.ios.result }}" == "skipped" ] && [ "${{ needs.changes.outputs.ios }}" == "true" ]; then
-            echo "iOS job was skipped even though iOS-related changes were detected"
+          if [ "${{ needs.changes.outputs.ios }}" != "true" ] && [ "${{ needs.changes.outputs.ios }}" != "false" ]; then
+            echo "iOS applicability was not explicitly determined"
+            exit 1
+          fi
+          if [ "${{ needs.ios.result }}" == "skipped" ] &&
+            { [ "${{ needs.changes.outputs.ios }}" == "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; }; then
+            echo "iOS job was skipped even though iOS validation was required"
             exit 1
           fi
           echo "All applicable CI gates passed (changes=${{ needs.changes.result }}, linux=${{ needs.linux.result }}, ios=${{ needs.ios.result }})."
