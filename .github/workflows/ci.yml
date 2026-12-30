@@ -139,12 +139,16 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [linux, ios]
+    needs: [changes, linux, ios]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Verify required CI jobs
         run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Changes detection job did not succeed: ${{ needs.changes.result }}"
+            exit 1
+          fi
           if [ "${{ needs.linux.result }}" != "success" ]; then
             echo "Linux job did not succeed: ${{ needs.linux.result }}"
             exit 1
@@ -153,4 +157,8 @@ jobs:
             echo "iOS job failed or was cancelled: ${{ needs.ios.result }}"
             exit 1
           fi
-          echo "All applicable CI gates passed (linux=${{ needs.linux.result }}, ios=${{ needs.ios.result }})."
+          if [ "${{ needs.ios.result }}" == "skipped" ] && [ "${{ needs.changes.outputs.ios }}" == "true" ]; then
+            echo "iOS job was skipped even though iOS-related changes were detected"
+            exit 1
+          fi
+          echo "All applicable CI gates passed (changes=${{ needs.changes.result }}, linux=${{ needs.linux.result }}, ios=${{ needs.ios.result }})."

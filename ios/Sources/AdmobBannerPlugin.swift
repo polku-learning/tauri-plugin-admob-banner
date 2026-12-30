@@ -153,7 +153,11 @@ class AdmobBannerPlugin: Plugin {
         invoke.reject("plugin deallocated")
         return
       }
-      guard self.hasInitialized && ConsentInformation.shared.canRequestAds else {
+      guard self.hasInitialized else {
+        invoke.reject("AdMob not initialized; call initialize() first")
+        return
+      }
+      guard ConsentInformation.shared.canRequestAds else {
         invoke.reject(Self.consentRequiredError)
         return
       }

@@ -79,7 +79,13 @@ class AdmobBannerPlugin internal constructor(
         },
         adViewFactory = { act -> AdView(act) },
         backgroundExecutor = executor,
-        backgroundRunner = { task -> executor.execute(task) },
+        backgroundRunner = { task ->
+            try {
+                executor.execute(task)
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                // Plugin/activity was destroyed while a late consent callback was in flight.
+            }
+        },
         uiThreadRunner = { block -> activity.runOnUiThread(block) },
         bannerDimensionsResolver = { act, root -> resolveAnchoredAdaptiveBannerDimensions(act, root) },
     )
@@ -92,6 +98,9 @@ class AdmobBannerPlugin internal constructor(
     private val isMobileAdsInitialized = AtomicBoolean(false)
 
     internal fun initializeMobileAdsIfConsented(consentInfo: ConsentInformation?) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            return
+        }
         if (consentInfo?.canRequestAds() == true && isMobileAdsInitialized.compareAndSet(false, true)) {
             val appContext = activity.applicationContext ?: activity
             backgroundRunner {
@@ -146,7 +155,12 @@ class AdmobBannerPlugin internal constructor(
     @Command
     fun show_banner(invoke: Invoke) {
         uiThreadRunner {
-            if (consentInformation?.canRequestAds() != true) {
+            val consentInfo = consentInformation
+            if (consentInfo == null) {
+                invoke.reject("AdMob not initialized; call initialize() first")
+                return@uiThreadRunner
+            }
+            if (!consentInfo.canRequestAds()) {
                 invoke.reject(CONSENT_REQUIRED_ERROR)
                 return@uiThreadRunner
             }
@@ -263,7 +277,8 @@ class AdmobBannerPlugin internal constructor(
 
     private fun showBanner(adUnitId: String): Double {
         val consentInfo = consentInformation
-        if (consentInfo?.canRequestAds() != true) {
+            ?: throw IllegalStateException("AdMob not initialized; call initialize() first")
+        if (!consentInfo.canRequestAds()) {
             throw IllegalStateException(CONSENT_REQUIRED_ERROR)
         }
         initializeMobileAdsIfConsented(consentInfo)
@@ -367,7 +382,7 @@ class AdmobBannerPlugin internal constructor(
         }
 
         internal fun computeSafeAdWidthDp(activity: Activity, rootView: ViewGroup): Int {
-            val density = activity.resources.displayMetrics.density.coerceAtLeast(1f)
+            val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
             val totalWidthPx = if (rootView.width > 0) {
                 rootView.width
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -402,7 +417,7 @@ class AdmobBannerPlugin internal constructor(
         ): BannerDimensions {
             val adWidthDp = computeSafeAdWidthDp(activity, rootView)
             val adSize = AdSize.getLargeAnchoredAdaptiveBannerAdSize(activity, adWidthDp)
-            val density = activity.resources.displayMetrics.density.coerceAtLeast(1f)
+            val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
             val heightDp = if (adSize.height > 0) {
                 adSize.height.toDouble()
             } else {

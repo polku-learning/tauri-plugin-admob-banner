@@ -62,13 +62,13 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
             Ok(())
         });
 
-        let _ = handle.run_mobile_plugin::<()>(
+        handle.run_mobile_plugin::<()>(
             "registerListener",
             RegisterListenerArgs {
                 event: NATIVE_BANNER_HEIGHT_EVENT.to_string(),
                 handler: channel,
             },
-        );
+        )?;
 
         Ok(AdmobBanner(Some(handle)))
     }
