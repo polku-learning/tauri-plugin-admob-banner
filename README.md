@@ -37,6 +37,27 @@ tauri::Builder::default()
     .expect("error while running tauri application");
 ```
 
+### Tauri 2 Capability / Permissions
+
+Tauri 2 requires the app to explicitly grant plugin permissions for the window
+that calls the plugin. Add the default permission set to the capability file
+for the window that uses the banner (for example,
+`src-tauri/capabilities/default.json`):
+
+```json
+{
+  "permissions": [
+    "admob-banner:default"
+  ]
+}
+```
+
+`admob-banner:default` enables the six plugin commands used by this README
+(`initialize`, `show_banner`, `hide_banner`, `can_request_ads`,
+`privacy_options_required`, `show_privacy_options`). If you prefer least
+privilege, grant only the specific `admob-banner:allow-*` permissions your app
+needs.
+
 ### Android Manifest
 
 Add your AdMob App ID to `AndroidManifest.xml`:

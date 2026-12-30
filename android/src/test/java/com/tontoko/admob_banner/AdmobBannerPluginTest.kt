@@ -162,7 +162,7 @@ class AdmobBannerPluginTest {
         assertNull(recorder.resolvedData)
         assertNotNull(recorder.rejectedData)
         assertEquals(
-            AdmobBannerPlugin.CONSENT_REQUIRED_ERROR,
+            "AdMob not initialized; call initialize() first",
             JSONObject(recorder.rejectedData!!).getString("message"),
         )
         assertEquals(0, adViewCreateCount.get())

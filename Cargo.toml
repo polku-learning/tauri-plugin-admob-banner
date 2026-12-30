@@ -5,7 +5,7 @@ edition = "2021"
 description = "A minimal Tauri 2 plugin for Android and iOS AdMob banner ads with UMP consent flow"
 license = "MIT"
 repository = "https://github.com/polku-learning/tauri-plugin-admob-banner"
-keywords = ["tauri", "admob", "banner", "android", "ios", "ump"]
+keywords = ["tauri", "admob", "banner", "android", "ios"]
 links = "tauri-plugin-admob-banner"
 
 [build-dependencies]
