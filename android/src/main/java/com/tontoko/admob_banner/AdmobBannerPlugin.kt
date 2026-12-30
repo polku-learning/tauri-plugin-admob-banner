@@ -119,6 +119,18 @@ class AdmobBannerPlugin internal constructor(
         }
     }
 
+    private fun completeInitialize(invoke: Invoke, consentInfo: ConsentInformation) {
+        val canRequestAds = consentInfo.canRequestAds()
+        if (consentInformation === consentInfo) {
+            if (canRequestAds) {
+                initializeMobileAdsIfConsented(consentInfo)
+            } else if (activeBanner != null) {
+                hideBanner(emitEvent = true)
+            }
+        }
+        invoke.resolve(JSObject().put("can_request_ads", canRequestAds))
+    }
+
     @Command
     fun initialize(invoke: Invoke) {
         uiThreadRunner {
@@ -142,20 +154,17 @@ class AdmobBannerPlugin internal constructor(
                         if (consentInfo.isConsentFormAvailable && !activity.isFinishing && !activity.isDestroyed) {
                             consentFormLoader(activity) { _ ->
                                 uiThreadRunner {
-                                    initializeMobileAdsIfConsented(consentInfo)
-                                    invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
+                                    completeInitialize(invoke, consentInfo)
                                 }
                             }
                         } else {
-                            initializeMobileAdsIfConsented(consentInfo)
-                            invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
+                            completeInitialize(invoke, consentInfo)
                         }
                     }
                 },
                 { _ ->
                     uiThreadRunner {
-                        initializeMobileAdsIfConsented(consentInfo)
-                        invoke.resolve(JSObject().put("can_request_ads", consentInfo.canRequestAds()))
+                        completeInitialize(invoke, consentInfo)
                     }
                 }
             )

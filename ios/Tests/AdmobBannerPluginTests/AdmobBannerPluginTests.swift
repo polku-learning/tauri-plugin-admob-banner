@@ -287,6 +287,68 @@ final class AdmobBannerPluginTests: XCTestCase {
     XCTAssertEqual(cachedJson["can_request_ads"] as? Bool, true)
   }
 
+  private func assertRefreshedConsentReleasesBanner(form: Bool = false, updateError: Error? = nil) throws {
+    let info = FakeConsentInformation(canRequestAds: true, formStatus: .unavailable)
+    let plugin = makePlugin(consentInfo: info)
+    try plugin.initialize(InvokeRecorder().create(command: "initialize"))
+    info.pendingUpdateCompletion?(nil)
+    try plugin.show_banner(
+      InvokeRecorder().create(command: "show_banner", argsJson: #"{"adUnitId":"synthetic-first"}"#)
+    )
+    let banner = try XCTUnwrap(createdBanners.first)
+    XCTAssertEqual(emittedEvents.map(\.height), [60.0])
+
+    let refreshed = InvokeRecorder()
+    info.formStatus = form ? .available : .unavailable
+    try plugin.initialize(refreshed.create(command: "initialize"))
+    info.canRequestAds = false
+    info.pendingUpdateCompletion?(updateError)
+    if form {
+      XCTAssertFalse(refreshed.didResolve)
+      pendingConsentFormDismiss?(nil)
+    }
+    XCTAssertEqual(try refreshed.resolvedJSON()["can_request_ads"] as? Bool, false)
+    XCTAssertNil(banner.view.superview)
+    XCTAssertEqual(emittedEvents.map(\.height), [60.0, 0.0])
+    XCTAssertEqual(createdBanners.count, 1)
+    XCTAssertEqual(mobileAdsStartCount, 1)
+
+    info.formStatus = .unavailable
+    try plugin.initialize(InvokeRecorder().create(command: "initialize"))
+    info.pendingUpdateCompletion?(nil)
+    XCTAssertEqual(emittedEvents.map(\.height), [60.0, 0.0])
+  }
+
+  func testInitializeRefreshDeniedWithoutFormReleasesExistingBanner() throws {
+    try assertRefreshedConsentReleasesBanner()
+  }
+
+  func testInitializeRefreshDeniedAfterFormReleasesExistingBanner() throws {
+    try assertRefreshedConsentReleasesBanner(form: true)
+  }
+
+  func testInitializeRefreshDeniedOnUpdateFailureReleasesExistingBanner() throws {
+    try assertRefreshedConsentReleasesBanner(updateError: NSError(domain: "UMP", code: 1, userInfo: nil))
+  }
+
+  func testInitializeRefreshStillConsentedKeepsExistingBanner() throws {
+    let info = FakeConsentInformation(canRequestAds: true, formStatus: .unavailable)
+    let plugin = makePlugin(consentInfo: info)
+    try plugin.initialize(InvokeRecorder().create(command: "initialize"))
+    info.pendingUpdateCompletion?(nil)
+    try plugin.show_banner(
+      InvokeRecorder().create(command: "show_banner", argsJson: #"{"adUnitId":"synthetic-first"}"#)
+    )
+    let banner = try XCTUnwrap(createdBanners.first)
+    let refreshed = InvokeRecorder()
+    try plugin.initialize(refreshed.create(command: "initialize"))
+    info.pendingUpdateCompletion?(NSError(domain: "UMP", code: 1, userInfo: nil))
+    XCTAssertEqual(try refreshed.resolvedJSON()["can_request_ads"] as? Bool, true)
+    XCTAssertNotNil(banner.view.superview)
+    XCTAssertEqual(emittedEvents.map(\.height), [60.0])
+    XCTAssertEqual(mobileAdsStartCount, 1)
+  }
+
   func testShowPrivacyOptionsStartsMobileAdsOnlyWhenConsentGranted() throws {
     let consentInfo = FakeConsentInformation(canRequestAds: false, formStatus: .unavailable)
     let plugin = makePlugin(consentInfo: consentInfo)

@@ -209,6 +209,16 @@ class AdmobBannerPlugin: Plugin {
     }
   }
 
+  private func resolvedCanRequestAds() -> Bool {
+    let canRequestAds = consentInformation.canRequestAds
+    if canRequestAds {
+      startMobileAdsIfConsented()
+    } else if bannerView != nil {
+      hideBanner(emitEvent: true)
+    }
+    return canRequestAds
+  }
+
   // MARK: - Commands
 
   @objc public func initialize(_ invoke: Invoke) throws {
@@ -236,8 +246,7 @@ class AdmobBannerPlugin: Plugin {
               "%@",
               "[AdmobBannerPlugin] Consent info update failed (\(nsError.code)): \(updateError.localizedDescription)"
             )
-            self.startMobileAdsIfConsented()
-            invoke.resolve(CanRequestAdsInitResponse(can_request_ads: consentInformation.canRequestAds))
+            invoke.resolve(CanRequestAdsInitResponse(can_request_ads: self.resolvedCanRequestAds()))
             return
           }
           if consentInformation.formStatus == .available,
@@ -245,17 +254,12 @@ class AdmobBannerPlugin: Plugin {
           {
             self.consentFormPresenter(viewController) { [weak self] _ in
               mainQueueRunner {
-                self?.startMobileAdsIfConsented()
-                invoke.resolve(
-                  CanRequestAdsInitResponse(can_request_ads: consentInformation.canRequestAds)
-                )
+                let canRequestAds = self?.resolvedCanRequestAds() ?? consentInformation.canRequestAds
+                invoke.resolve(CanRequestAdsInitResponse(can_request_ads: canRequestAds))
               }
             }
           } else {
-            self.startMobileAdsIfConsented()
-            invoke.resolve(
-              CanRequestAdsInitResponse(can_request_ads: consentInformation.canRequestAds)
-            )
+            invoke.resolve(CanRequestAdsInitResponse(can_request_ads: self.resolvedCanRequestAds()))
           }
         }
       }
