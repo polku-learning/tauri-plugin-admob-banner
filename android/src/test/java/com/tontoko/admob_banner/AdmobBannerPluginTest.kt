@@ -31,6 +31,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.any
+import org.mockito.Mockito.doThrow
 import org.mockito.Mockito.eq
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
@@ -373,6 +374,82 @@ class AdmobBannerPluginTest {
 
         plugin.onDestroy()
         verify(adView).destroy()
+    }
+
+    @Test
+    fun showBanner_failedReplacementReleasesHeightAndAllowsRetry() {
+        val info = FakeConsentInformation(canRequest = true)
+        val replacement = mock(AdView::class.java)
+        val plugin = createPlugin(info, additionalAdView = replacement)
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        val first = InvokeRecorder()
+        plugin.show_banner(first.create("show_banner", """{"adUnitId":"synthetic-first"}"""))
+        assertEquals(60.0, JSONObject(first.resolvedData!!).getDouble("height"), 0.0)
+        assertEquals(listOf(60.0), emittedHeights)
+
+        `when`(activity.findViewById<FrameLayout>(android.R.id.content)).thenReturn(null)
+        val rejected = InvokeRecorder()
+        plugin.show_banner(rejected.create("show_banner", """{"adUnitId":"synthetic-replace"}"""))
+        assertNull(rejected.resolvedData)
+        assertEquals("Failed to show banner: Root content view not available", JSONObject(rejected.rejectedData!!).getString("message"))
+        verify(rootView).removeView(bannerHost)
+        verify(adView).destroy()
+        assertEquals(1, adViewCreateCount.get())
+        assertEquals(listOf(60.0, 0.0), emittedHeights)
+
+        `when`(activity.findViewById<FrameLayout>(android.R.id.content)).thenReturn(rootView)
+        val retry = InvokeRecorder()
+        plugin.show_banner(retry.create("show_banner", """{"adUnitId":"synthetic-retry"}"""))
+        assertEquals(60.0, JSONObject(retry.resolvedData!!).getDouble("height"), 0.0)
+        verify(replacement).loadAd(any(AdRequest::class.java))
+        assertEquals(2, adViewCreateCount.get())
+        assertEquals(listOf(60.0, 0.0, 60.0), emittedHeights)
+    }
+
+    @Test
+    fun showBanner_failedReplacementLoadCleansNewlyOwnedViewAndHeight() {
+        val info = FakeConsentInformation(canRequest = true)
+        val replacement = mock(AdView::class.java)
+        doThrow(IllegalStateException("synthetic load failure")).`when`(replacement).loadAd(any(AdRequest::class.java))
+        val plugin = createPlugin(info, additionalAdView = replacement)
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"synthetic-first"}"""))
+        val rejected = InvokeRecorder()
+        plugin.show_banner(rejected.create("show_banner", """{"adUnitId":"synthetic-replace"}"""))
+        assertNull(rejected.resolvedData)
+        assertEquals("Failed to show banner: synthetic load failure", JSONObject(rejected.rejectedData!!).getString("message"))
+        verify(adView).destroy()
+        verify(replacement).destroy()
+        verify(rootView, times(2)).removeView(bannerHost)
+        assertEquals(listOf(60.0, 0.0), emittedHeights)
+        plugin.onPause()
+        verify(replacement, never()).pause()
+    }
+
+    @Test
+    fun showBanner_normalReplacementAndPreflightRejectionKeepOrdinaryHeight() {
+        val info = FakeConsentInformation(canRequest = true)
+        val replacement = mock(AdView::class.java)
+        val plugin = createPlugin(info, additionalAdView = replacement)
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"synthetic-first"}"""))
+        val second = InvokeRecorder()
+        plugin.show_banner(second.create("show_banner", """{"adUnitId":"synthetic-replace"}"""))
+        assertEquals(60.0, JSONObject(second.resolvedData!!).getDouble("height"), 0.0)
+        verify(adView).destroy()
+        verify(replacement).loadAd(any(AdRequest::class.java))
+        assertEquals(listOf(60.0, 60.0), emittedHeights)
+
+        `when`(activity.isFinishing).thenReturn(true)
+        val rejected = InvokeRecorder()
+        plugin.show_banner(rejected.create("show_banner", """{"adUnitId":"synthetic-rejected"}"""))
+        assertNotNull(rejected.rejectedData)
+        verify(replacement, never()).destroy()
+        assertEquals(2, adViewCreateCount.get())
+        assertEquals(listOf(60.0, 60.0), emittedHeights)
     }
 
     @Test
