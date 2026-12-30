@@ -150,10 +150,11 @@ class AdmobBannerPluginTest {
         heightDp: Double = 60.0,
         additionalAdView: AdView? = null,
         heightForWidth: (Int) -> Double = { heightDp },
+        consentSource: () -> ConsentInformation = { consentInfo },
     ): AdmobBannerPlugin {
         return AdmobBannerPlugin(
             activity = activity,
-            consentInformationProvider = { consentInfo },
+            consentInformationProvider = { consentSource() },
             consentFormLoader = { _, listener -> pendingConsentFormDismiss = listener },
             privacyOptionsFormShower = { _, listener -> pendingPrivacyOptionsDismiss = listener },
             mobileAdsInitializer = { mobileAdsInitCount.incrementAndGet() },
@@ -293,6 +294,114 @@ class AdmobBannerPluginTest {
         cachedInfo.onFailure!!.onConsentInfoUpdateFailure(FormError(1, "offline"))
         assertEquals(1, mobileAdsInitCount.get())
         assertTrue(JSONObject(cachedRecorder.resolvedData!!).getBoolean("can_request_ads"))
+    }
+
+    private fun assertRefreshedConsentReleasesBanner(form: Boolean = false, failUpdate: Boolean = false) {
+        val info = FakeConsentInformation(canRequest = true)
+        val plugin = createPlugin(info)
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"synthetic-first"}"""))
+        assertEquals(listOf(60.0), emittedHeights)
+
+        val refreshed = InvokeRecorder()
+        info.formAvailable = form
+        plugin.initialize(refreshed.create("initialize"))
+        info.canRequest = false
+        if (failUpdate) {
+            info.onFailure!!.onConsentInfoUpdateFailure(FormError(1, "offline"))
+        } else {
+            info.onSuccess!!.onConsentInfoUpdateSuccess()
+            if (form) {
+                assertNull(refreshed.resolvedData)
+                pendingConsentFormDismiss!!.onConsentFormDismissed(null)
+            }
+        }
+        assertFalse(JSONObject(refreshed.resolvedData!!).getBoolean("can_request_ads"))
+        val value = InvokeRecorder()
+        plugin.can_request_ads(value.create("can_request_ads"))
+        assertFalse(JSONObject(value.resolvedData!!).getBoolean("value"))
+        assertEquals(listOf(60.0, 0.0), emittedHeights)
+        verify(adView).destroy()
+        verify(rootView).removeView(bannerHost)
+        plugin.onPause()
+        verify(adView, never()).pause()
+        assertEquals(1, adViewCreateCount.get())
+        assertEquals(1, mobileAdsInitCount.get())
+
+        info.formAvailable = false
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        assertEquals(listOf(60.0, 0.0), emittedHeights)
+    }
+
+    @Test
+    fun initialize_refreshDeniedWithoutFormReleasesExistingBanner() {
+        assertRefreshedConsentReleasesBanner()
+    }
+
+    @Test
+    fun initialize_refreshDeniedAfterFormReleasesExistingBanner() {
+        assertRefreshedConsentReleasesBanner(form = true)
+    }
+
+    @Test
+    fun initialize_refreshDeniedOnUpdateFailureReleasesExistingBanner() {
+        assertRefreshedConsentReleasesBanner(failUpdate = true)
+    }
+
+    @Test
+    fun initialize_refreshStillConsentedKeepsExistingBanner() {
+        val info = FakeConsentInformation(canRequest = true)
+        val plugin = createPlugin(info)
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"synthetic-first"}"""))
+        val refreshed = InvokeRecorder()
+        plugin.initialize(refreshed.create("initialize"))
+        info.onFailure!!.onConsentInfoUpdateFailure(FormError(1, "offline"))
+        assertTrue(JSONObject(refreshed.resolvedData!!).getBoolean("can_request_ads"))
+        assertEquals(listOf(60.0), emittedHeights)
+        verify(adView, never()).destroy()
+        assertEquals(1, adViewCreateCount.get())
+        assertEquals(1, mobileAdsInitCount.get())
+    }
+
+    @Test
+    fun initialize_staleDeniedCallbackCannotRemoveNewerConsentedBanner() {
+        val initial = FakeConsentInformation(canRequest = true)
+        var current = initial
+        val plugin = createPlugin(initial, consentSource = { current })
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        initial.onSuccess!!.onConsentInfoUpdateSuccess()
+        plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"synthetic-first"}"""))
+        val older = FakeConsentInformation(canRequest = false)
+        current = older
+        val stale = InvokeRecorder()
+        plugin.initialize(stale.create("initialize"))
+        val newer = FakeConsentInformation(canRequest = true)
+        current = newer
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        newer.onSuccess!!.onConsentInfoUpdateSuccess()
+        older.onSuccess!!.onConsentInfoUpdateSuccess()
+        assertFalse(JSONObject(stale.resolvedData!!).getBoolean("can_request_ads"))
+        verify(adView, never()).destroy()
+        assertEquals(listOf(60.0), emittedHeights)
+    }
+
+    @Test
+    fun initialize_staleGrantedCallbackCannotStartAdsAgainstNewerDenial() {
+        val older = FakeConsentInformation(canRequest = true)
+        var current = older
+        val plugin = createPlugin(older, consentSource = { current })
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        val newer = FakeConsentInformation(canRequest = false)
+        current = newer
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        newer.onSuccess!!.onConsentInfoUpdateSuccess()
+        older.onSuccess!!.onConsentInfoUpdateSuccess()
+        assertEquals(0, mobileAdsInitCount.get())
+        assertEquals(0, adViewCreateCount.get())
     }
 
     @Test
