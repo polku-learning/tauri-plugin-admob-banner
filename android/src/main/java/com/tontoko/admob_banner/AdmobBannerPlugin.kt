@@ -387,8 +387,9 @@ class AdmobBannerPlugin internal constructor(
     }
 
     private fun emitBannerHeight(heightDp: Double) {
-        if (bannerHeightSink != null) {
-            bannerHeightSink(heightDp)
+        val sink = bannerHeightSink
+        if (sink != null) {
+            sink(heightDp)
         } else {
             trigger("banner_height_changed", JSObject().put("height", heightDp))
         }
