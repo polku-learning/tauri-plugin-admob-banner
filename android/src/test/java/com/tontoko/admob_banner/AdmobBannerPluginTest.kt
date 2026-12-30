@@ -46,6 +46,7 @@ class AdmobBannerPluginTest {
 
     private lateinit var activity: Activity
     private lateinit var rootView: FrameLayout
+    private lateinit var bannerHost: FrameLayout
     private lateinit var adView: AdView
     private lateinit var mobileAdsInitCount: AtomicInteger
     private lateinit var adViewCreateCount: AtomicInteger
@@ -120,6 +121,7 @@ class AdmobBannerPluginTest {
     fun setUp() {
         activity = mock(Activity::class.java)
         rootView = mock(FrameLayout::class.java)
+        bannerHost = mock(FrameLayout::class.java)
         adView = mock(AdView::class.java)
         `when`(activity.findViewById<FrameLayout>(android.R.id.content)).thenReturn(rootView)
 
@@ -132,6 +134,7 @@ class AdmobBannerPluginTest {
     private fun createPlugin(
         consentInfo: ConsentInformation,
         heightDp: Double = 60.0,
+        additionalAdView: AdView? = null,
     ): AdmobBannerPlugin {
         return AdmobBannerPlugin(
             activity = activity,
@@ -140,9 +143,13 @@ class AdmobBannerPluginTest {
             privacyOptionsFormShower = { _, listener -> pendingPrivacyOptionsDismiss = listener },
             mobileAdsInitializer = { mobileAdsInitCount.incrementAndGet() },
             adViewFactory = {
-                adViewCreateCount.incrementAndGet()
-                adView
+                if (adViewCreateCount.incrementAndGet() > 1 && additionalAdView != null) {
+                    additionalAdView
+                } else {
+                    adView
+                }
             },
+            bannerContainerFactory = { bannerHost },
             bannerDimensionsResolver = { _, _ ->
                 BannerDimensions(widthDp = 360, adSize = AdSize.BANNER, heightDp = heightDp)
             },
@@ -372,6 +379,42 @@ class AdmobBannerPluginTest {
         assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, layout.value.width)
         assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, layout.value.height)
         assertEquals(Gravity.BOTTOM, (layout.value as FrameLayout.LayoutParams).gravity)
+    }
+
+    @Test
+    fun layoutWidthChangesRebuildBannerWithoutConfigurationEvent() {
+        val info = FakeConsentInformation(canRequest = true)
+        val secondAd = mock(AdView::class.java)
+        val plugin = createPlugin(info, additionalAdView = secondAd)
+        val queued = mutableListOf<Runnable>()
+        `when`(bannerHost.post(any(Runnable::class.java))).thenAnswer { invocation ->
+            queued.add(invocation.getArgument(0))
+            true
+        }
+
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        plugin.show_banner(InvokeRecorder().create("show_banner", """{"adUnitId":"ca-app-pub-test/9"}"""))
+        val listener = ArgumentCaptor.forClass(View.OnLayoutChangeListener::class.java)
+        verify(bannerHost).addOnLayoutChangeListener(listener.capture())
+
+        // Same safe width must not reload an ad, even during a layout pass.
+        `when`(bannerHost.width).thenReturn(360)
+        listener.value.onLayoutChange(bannerHost, 0, 0, 360, 60, 0, 0, 360, 40)
+        assertEquals(0, queued.size)
+        assertEquals(1, adViewCreateCount.get())
+
+        // A side-inset or multi-window layout width change may occur without
+        // any orientation/configuration event. Exercise the real listener.
+        `when`(bannerHost.width).thenReturn(520)
+        listener.value.onLayoutChange(bannerHost, 0, 0, 520, 60, 0, 0, 360, 60)
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+
+        assertEquals(2, adViewCreateCount.get())
+        verify(adView).destroy()
+        verify(secondAd).loadAd(any(AdRequest::class.java))
+        verify(secondAd).adUnitId = "ca-app-pub-test/9"
     }
 
     @Test
