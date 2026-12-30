@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.Resources
 import android.util.DisplayMetrics
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -28,6 +29,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.any
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
@@ -348,6 +350,28 @@ class AdmobBannerPluginTest {
 
         plugin.onDestroy()
         verify(adView).destroy()
+    }
+
+    @Test
+    fun showBanner_centersWithinSafeAreaContainerRatherThanContentRoot() {
+        val info = FakeConsentInformation(canRequest = true)
+        val plugin = createPlugin(info)
+        plugin.initialize(InvokeRecorder().create("initialize"))
+        info.onSuccess!!.onConsentInfoUpdateSuccess()
+        val recorder = InvokeRecorder()
+        plugin.show_banner(recorder.create("show_banner", """{"adUnitId":"ca-app-pub-test/8"}"""))
+
+        assertNotNull(recorder.resolvedData)
+        val child = ArgumentCaptor.forClass(View::class.java)
+        val layout = ArgumentCaptor.forClass(ViewGroup.LayoutParams::class.java)
+        verify(rootView).addView(child.capture(), layout.capture())
+        // A full available-width frame with the safe margins owns centering.
+        // Centering the ad itself in the full root with asymmetric margins
+        // moves the fixed-width ad outside the available safe rectangle.
+        assertTrue(child.value is FrameLayout)
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, layout.value.width)
+        assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, layout.value.height)
+        assertEquals(Gravity.BOTTOM, (layout.value as FrameLayout.LayoutParams).gravity)
     }
 
     @Test
