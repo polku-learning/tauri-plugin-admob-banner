@@ -3,7 +3,7 @@
 //! A minimal Tauri 2 plugin for Android and iOS AdMob banner ads with UMP consent flow.
 //!
 //! Features:
-//! - Banner ads (bottom placement, anchored adaptive sizing)
+//! - Banner ads (bottom placement, large anchored adaptive sizing on Android & iOS)
 //! - UMP (User Messaging Platform) consent flow
 //! - Google Mobile Ads SDK 25.4.0 / UMP SDK 4.0.0 (Android), GMA 13.x / UMP 3.x (iOS)
 //! - Android / iOS (desktop returns `Unsupported`)
